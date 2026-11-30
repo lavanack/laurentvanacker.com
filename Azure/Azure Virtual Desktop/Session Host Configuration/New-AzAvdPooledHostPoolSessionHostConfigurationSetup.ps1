@@ -27,10 +27,10 @@ function New-RandomPassword {
     [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'GeneratePassword')]
     param
     (
-        [ValidateRange(12,122)]
+        [ValidateRange(12, 122)]
         [int] $minLength = 12, ## characters
-        [ValidateRange(13,123)]
-        [ValidateScript({$_ -gt $minLength})]
+        [ValidateRange(13, 123)]
+        [ValidateScript({ $_ -gt $minLength })]
         [int] $maxLength = 15, ## characters
         [switch] $AsSecureString,
         [switch] $ClipBoard,
@@ -41,7 +41,7 @@ function New-RandomPassword {
     )
 
     function Test-PwnedPassword {
-    [CmdletBinding(PositionalBinding = $false)]
+        [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)]
             [string]$Password
@@ -89,7 +89,7 @@ function New-RandomPassword {
             Add-Type -AssemblyName 'System.Web'
             $RandomPassword = [System.Web.Security.Membership]::GeneratePassword($length, $nonAlphaChars)
         }
-    } Until (($RandomPassword  -notin $ProhibitedPasswords) -and (($RandomPassword -match '[A-Z]') -and ($RandomPassword -match '[a-z]') -and ($RandomPassword -match '\d') -and ($RandomPassword -match '\W') -and (-not((Test-PwnedPassword -Password $RandomPassword).PasswordCompromised))))
+    } Until (($RandomPassword -notin $ProhibitedPasswords) -and (($RandomPassword -match '[A-Z]') -and ($RandomPassword -match '[a-z]') -and ($RandomPassword -match '\d') -and ($RandomPassword -match '\W') -and (-not((Test-PwnedPassword -Password $RandomPassword).PasswordCompromised))))
 
     #Write-Host -Object "The password is : $RandomPassword"
     if ($ClipBoard) {
@@ -111,10 +111,10 @@ function Invoke-AzAvdPooledHostPoolInitiateSessionHostUpdate {
         [Parameter(Mandatory = $true)]
         [Microsoft.Azure.PowerShell.Cmdlets.DesktopVirtualization.Models.HostPool] $HostPool,
         [Parameter(Mandatory = $false)]
-        [ValidateScript({$_ -gt $(Get-Date)})]
+        [ValidateScript({ $_ -gt $(Get-Date) })]
         [datetime] $ScheduledDateTime = $((Get-Date).AddMinutes(30)),
         [Parameter(Mandatory = $false)]
-        [ValidateScript({$_ -in $((Get-TimeZone -ListAvailable).Id)})]
+        [ValidateScript({ $_ -in $((Get-TimeZone -ListAvailable).Id) })]
         [System.TimeZoneInfo] $ScheduledDateTimeZone = [System.TimeZoneInfo]::Utc #$(Get-TimeZone)
     )
 
@@ -200,8 +200,8 @@ function New-AzAvdPooledHostPoolSessionHostConfigurationSetup {
     [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'EntraID')]
     param
     (
-        [Parameter(Mandatory = $true,ParameterSetName = 'ActiveDirectory')]
-        [Parameter(Mandatory = $true,ParameterSetName = 'EntraID')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'ActiveDirectory')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'EntraID')]
         [System.Management.Automation.PSCredential] $LocalAdminCredential,
 
         [Parameter(Mandatory = $true, ParameterSetName = 'ActiveDirectory')]
@@ -212,8 +212,8 @@ function New-AzAvdPooledHostPoolSessionHostConfigurationSetup {
         [Parameter(Mandatory = $true, ParameterSetName = 'ActiveDirectory')]
         [string]$DomainName,
 
-        [Parameter(Mandatory = $true,ParameterSetName = 'ActiveDirectory')]
-        [Parameter(Mandatory = $true,ParameterSetName = 'EntraID')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'ActiveDirectory')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'EntraID')]
         [ValidatePattern("/subscriptions/\w{8}-\w{4}-\w{4}-\w{4}-\w{12}/resourceGroups/.+/providers/Microsoft\.Network/virtualNetworks/.+/subnets/.+")] 
         [string]$SubNetId,
 
@@ -460,14 +460,14 @@ function New-AzAvdPooledHostPoolSessionHostConfigurationSetup {
     }
 
     if ($PSCmdlet.ParameterSetName -eq 'ActiveDirectory') {
-        $Parameters['DomainInfoJoinType']                         = 'ActiveDirectory'
-        $Parameters['ActiveDirectoryInfoOuPath']                  = $CurrentHostPool.DistinguishedName
-        $Parameters['ActiveDirectoryInfoDomainName']              = $CurrentHostPool.DomainName
+        $Parameters['DomainInfoJoinType'] = 'ActiveDirectory'
+        $Parameters['ActiveDirectoryInfoOuPath'] = $CurrentHostPool.DistinguishedName
+        $Parameters['ActiveDirectoryInfoDomainName'] = $CurrentHostPool.DomainName
         $Parameters['DomainCredentialsUsernameKeyVaultSecretUri'] = ($CurrentHostPool.KeyVault | Get-AzKeyVaultSecret -Name "AdJoinUserName").Id
         $Parameters['DomainCredentialsPasswordKeyVaultSecretUri'] = ($CurrentHostPool.KeyVault | Get-AzKeyVaultSecret -Name "AdJoinPassword").Id
     }
     else {
-        $Parameters['DomainInfoJoinType']                         = 'AzureActiveDirectory'
+        $Parameters['DomainInfoJoinType'] = 'AzureActiveDirectory'
     }
 
     $SessionHostConfiguration = New-AzWvdSessionHostConfiguration @Parameters
@@ -678,7 +678,7 @@ $Parameters = @{
 #endregion
 #endregion
 
-#$HostPool = New-AzAvdPooledHostPoolSessionHostConfigurationSetup @Parameters
+$HostPool = New-AzAvdPooledHostPoolSessionHostConfigurationSetup @Parameters
 
 $Parameters = @{
     HostPool = $HostPool
