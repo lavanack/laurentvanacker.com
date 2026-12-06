@@ -22,7 +22,8 @@ for the supported architecture and deployment guidance.
 > Azure resources, can incur significant ongoing charges, changes subscription
 > resource-provider registrations, opens an RDP session, and adds a
 > `CanNotDelete` lock to a successful deployment's resource group. Review the
-> script and the cautions below before running it.
+> script and the cautions below before running it. The script does not support
+> `-WhatIf` or `-Confirm`; reading its help does not start a deployment.
 
 ## What the script does
 
@@ -48,14 +49,18 @@ At a high level, the script:
 6. Configures the client VM's DNS name, stores its RDP credentials in Windows
    Credential Manager, configures Just-in-Time (JIT) VM access, and opens an
    RDP session.
-7. Waits for the two Azure Arc machines and the Azure Local cluster to become
-   ready, configures Azure Monitor data collection, and sets up the LocalBox
-   VM logical network.
-8. Only when `-AVD` is supplied, calls `New-AzLocalAVD -AsAJob` to coordinate
+7. Polls Azure Arc machines and waits for the Azure Local cluster to report
+   `Succeeded` provisioning and `Connected` connectivity, configures Azure
+   Monitor data collection for the selected cluster nodes, and sets up the
+   LocalBox VM logical network. See the readiness limitations below.
+8. Only when `-AVD` is supplied, calls `New-AzLocalAVD` with the prompted
+   credentials and configured logical network, with `-AsAJob`, to coordinate
    imports for Windows 11 Azure Virtual Desktop Marketplace images and the latest
    Azure Compute Gallery image versions (if any). It opens the cluster's VM
-   images blade in the Azure portal, waits for the import jobs, revokes access
-   to and removes temporary export disks, reports failed image builds, and
+   images blade in the Azure portal, starts both sets of imports in background
+   jobs, and waits for their results. It then revokes access to and removes
+   managed disks tagged `ToBeCleaned=true` in the resource group, waiting for
+   both cleanup stages. The workflow reports failed image builds and
    creates sample VMs in background jobs for images in the resource group whose
    provisioning state is `Succeeded`. It waits for these VM jobs before
    continuing.
@@ -88,7 +93,8 @@ credentials and logical network established by the main script:
   offers available to the Azure Local cluster through the
   `Microsoft.EdgeMarketplace` API, rather than the regional `Get-AzVMImage`
   catalog. `latest` resolves to the first version in the descending version
-  name list; an explicitly supplied version is retained if available.
+  name list, not a numerically parsed version; an explicitly supplied version is
+  retained if available.
   If that version is unavailable, the helper warns and substitutes the newest
   listed version. The previous second-newest-version workaround is no longer used.
 - **Compute Gallery images:** The workflow uses `-All` to select the latest
@@ -97,18 +103,38 @@ credentials and logical network established by the main script:
   disk tagged `ToBeCleaned=true` and imported through a read-only SAS URL, valid
   for 100000 seconds by default. The import helper sets the OS type to Windows;
   review the discovered gallery images for suitability before enabling `-AVD`.
-- **Completion and cleanup:** Although the main script supplies `-AsAJob`, the
-  coordinator waits for the image jobs and then revokes access to and deletes
-  the tagged temporary disks in the target resource group. It reports failed
-  image results with `Write-Error` and, with the default error preference,
-  continues to VM creation for successfully provisioned images. That selection
-  includes existing successful images in the resource group, not only images
-  imported by this run.
+- **Completion and cleanup:** The main script calls `New-AzLocalAVD` with
+  `-AsAJob`, so Marketplace and gallery imports can run concurrently. After
+  receiving all import-job results, the coordinator revokes disk access, waits
+  for those jobs, removes managed disks tagged `ToBeCleaned=true` in the resource
+  group, and waits for deletion jobs. Cleanup includes matching disks from
+  earlier runs, not only disks created by this invocation; reserve this tag for
+  temporary image-export disks. Cleanup precedes the image-failure check and
+  sample VM creation.
+  The image helpers report failed image results with `Write-Error` and, with the
+  default error preference, the coordinator can continue with successful images.
+  VM creation
+  selects all successful images in the resource group, including existing images,
+  not only images imported by this run.
 - **Sample VMs:** One background job is started per successful image, using
   `Standard_D2s_v5`, the prompted administrator credentials, and the configured
   LocalBox logical network. The coordinator waits for all VM jobs and receives
   their results before returning. `-AVD` therefore does not make the overall
-  script fire-and-forget.
+  script fire-and-forget. The coordinator stores the VM job results internally
+  rather than returning them.
+
+The meaning of `-AsAJob` depends on which helper is called:
+
+| Invocation | Import and cleanup behavior |
+| --- | --- |
+| Top-level script with `-AVD` | Calls `New-AzLocalAVD -AsAJob`, waits for imports, revokes disk access, removes tagged disks, and waits for VM jobs. |
+| `New-AzLocalAVD -AsAJob` | Uses the same coordinated path as the top-level AVD workflow; does not return immediately. |
+| `New-AzLocalAVD` without `-AsAJob` | Each image helper waits for its own imports. The gallery helper requests temporary-disk deletion before awaiting imports, does not await deletion jobs, and does not explicitly revoke SAS access. |
+| Individual image-import helpers with `-AsAJob` | Return import jobs immediately. The gallery helper leaves temporary-disk access revocation and deletion to the caller after imports finish. |
+
+`-AsAJob` is not a top-level script parameter. For individual gallery imports,
+prefer the job-returning path when source disks must remain available throughout
+provisioning. Receiving the returned jobs does not perform disk cleanup.
 
 Generated sample VM names use a shortened image identifier (up to 10 characters)
 and the resource group's trailing instance number. The identifier removes the
@@ -134,7 +160,13 @@ documentation](https://learn.microsoft.com/azure/virtual-desktop/azure-virtual-d
 to complete and validate an AVD environment.
 
 Some provisioning and image-import stages can take a long time. The Arc machine
-and cluster readiness checks poll every five minutes and do not have a timeout.
+and cluster checks poll every five minutes and do not have a timeout.
+The machine loop compares the expected node-name strings with machine objects,
+not their `Name` properties, and exits when `Compare-Object` returns differences.
+It therefore does not reliably establish that both expected nodes are ready or
+validate their provisioning/connectivity states. Only the cluster loop explicitly
+checks for `Succeeded` and `Connected`; monitoring setup separately verifies that
+the requested node names exist.
 
 ## Before you run it
 
@@ -143,6 +175,11 @@ and cluster readiness checks poll every five minutes and do not have a timeout.
 - A Windows environment with **Windows PowerShell 5.1 or later**. The script
   declares PowerShell 5 as its minimum. It uses Windows-specific features
   including the clipboard, Credential Manager, `mstsc`, and window automation.
+  Logical-network setup invokes PowerShell 7 (`pwsh`), Azure CLI, and
+  `C:\LocalBox\Configure-VMLogicalNetwork.ps1` inside `LocalBox-Client`.
+  The optional local password-generation helper uses `System.Web`, normally
+  available in Windows PowerShell on .NET Framework rather than PowerShell 7;
+  the main workflow prompts for credentials instead.
 - An Azure subscription and tenant in which you are authorized to create the
   LocalBox resources, assign the required permissions, register resource
   providers, and create a resource lock. The required Azure role-based access
@@ -261,14 +298,25 @@ values to each parameter therefore provides up to four deployment combinations:
 
 ```powershell
 .\New-JumpstartLocalBox.ps1 `
-  -Location @('centralindia', 'eastus') `
-  -azureLocalInstanceLocation @('centralindia', 'southcentralus')
+  -Location @('centralus', 'eastus') `
+  -azureLocalInstanceLocation @('southcentralus', 'eastus') `
+  -Verbose
 ```
 
-For each `Location`, the script first checks whether the subscription has
-remaining quota for at least one VM of the selected `-vmSize`. A location with no
-reported quota is skipped; a positive quota check does not guarantee that Azure
-has capacity to deploy the VM. If deployment fails, the script requests removal
+For each `Location`, the script first checks for a positive quota-based estimate
+for the selected `-vmSize`. The helper takes the lower of the raw remaining
+VM-family quota and the regional core quota divided by the SKU's vCPU count.
+Because the family quota is not also divided by the vCPU count, the estimate is
+not a guaranteed deployable VM count. A location with no reported availability
+is skipped; a positive result does not guarantee sufficient family quota,
+physical capacity, or that SKU restrictions permit deployment.
+Despite its name, `AvailablePerVMQuota` contains remaining family vCPUs;
+`AvailablePerCoreQuota` is a whole-VM count based on the regional `cores` quota.
+The helpers do not query the separate Spot vCPU quota, even though the deployment
+enables Spot pricing. Quota API failures produce warnings, but the quota helpers'
+arithmetic is not guarded against missing limits or zero quota, so those cases
+may not yield a usable estimate.
+If deployment returns a non-success provisioning state, the script requests removal
 of that attempt's generated resource group and tries the next
 `azureLocalInstanceLocation`. If those combinations fail, it moves to the next
 `Location` and checks quota there. It stops at the first successful deployment
@@ -276,6 +324,8 @@ and continues with LocalBox configuration; it does not try the remaining
 regions after success.
 
 The script can therefore make multiple deployment attempts before completing.
+Retries handle non-success deployment results, not every terminating error;
+a terminating error can interrupt the workflow.
 Cleanup of a failed attempt is started asynchronously, so verify failed
 resource groups and any remaining resources in the Azure portal before
 re-running the script; leftover resources can continue to incur charges. If no
@@ -297,6 +347,9 @@ a top-level script parameter:
   supplied cluster name for cluster lookup and Azure Monitor extension setup.
   It defaults to `localboxcluster`. Its `LogAnalyticsWorkSpaceName` parameter is
   still overwritten internally with `LocalBox-Workspace`.
+- `Set-LocalClusterInsightSetup -NodeName @('AzLHOST1', 'AzLHOST2')` selects
+  the Arc machines that receive monitoring configuration. These are the defaults;
+  other Arc-enabled guest VMs in the resource group are excluded.
 - `New-AzLocalAVD -ClusterName '<cluster-name>'` accepts an optional, non-empty
   cluster name, defaulting to `localboxcluster`. This value selects the cluster
   in the Azure portal VM images status URL only. It is not forwarded to the
@@ -305,6 +358,35 @@ a top-level script parameter:
 
 The main workflow calls both helpers without `-ClusterName`, so normal script
 execution continues to use `localboxcluster`.
+
+### Monitoring behavior
+
+`Set-LocalClusterInsightSetup` validates the cluster, fixed
+`LocalBox-Workspace` workspace, and selected nodes before completing setup.
+It installs missing Azure Monitor Agent extensions on the cluster and nodes,
+waits for node extension jobs, and reuses existing extensions without reconciling
+their settings.
+
+The helper creates a data collection endpoint (DCE) and data collection rule
+(DCR) when absent. A new rule collects memory, network, CPU, and RDMA performance
+counters every 10 seconds, SDDC management events 3000 through 3004, and Windows
+Health operational events into Log Analytics. Existing rules are reused, not
+updated; a rule referencing a different endpoint produces a warning.
+
+Each selected node gets a missing DCR association, and the helper verifies all
+selected nodes are associated before returning. Missing nodes, failed node
+extension jobs, or missing final associations cause terminating errors.
+The returned summary contains `Cluster`, `LogAnalyticsWorkSpace`,
+`DataCollectionEndpoint`, `DataCollectionRule`, and `Nodes`.
+
+### Logical-network verification
+
+`New-VMLogicalNetwork` uses Azure VM Run Command to invoke
+`C:\LocalBox\Configure-VMLogicalNetwork.ps1` with `pwsh` on `LocalBox-Client`,
+after adding the Azure CLI directory to the guest's `PATH`. It then queries
+`localbox-vm-lnet-vlan200` and raises a terminating error if the network is missing.
+That lookup establishes that the named resource exists; it does not independently
+validate the guest script's exit code or the network's settings.
 
 ## Run the deployment
 
@@ -409,6 +491,9 @@ availability before deploying.
   credentials are saved in Windows Credential Manager.
 - **Resource lock:** A `CanNotDelete` lock on the successful deployment's
   resource group.
+- **PowerShell output:** Provider registration details, transcript status,
+  the monitoring configuration summary, and any uncaptured helper output.
+  The script does not return a single deployment result object.
 
 The generated Bicep parameter file includes the Windows administrator
 credentials supplied to the deployment. Protect this file, the transcript,
@@ -435,16 +520,23 @@ organization's retention requirements.
   that the helper catches and reports as a warning, rather than continuing to
   poll a missing process. Other exceptions in that automation are also reported
   as warnings. Verify the connection manually if the prompts are not completed.
+  The JIT request grants access from the caller's public IPv4 address for three
+  hours. Fixed prompt keystrokes depend on window focus and prompt language.
 - **Credentials are handled in multiple places.** The Windows administrator
   password is passed to the Bicep deployment and written to the generated
   parameter file. The helper `Add-RDPCredential` also writes the user name and
   plain-text password to host output. Keep the transcript and console private.
-- **Gallery exports grant temporary disk access.** The AVD workflow revokes
-  disk SAS access and deletes export disks after receiving the image-job
-  results. If the workflow is interrupted, check the target resource group
-  for managed disks tagged `ToBeCleaned=true`, revoke their access, and remove
-  them when no longer needed. Verbose output can include SAS URLs; protect it
-  and the transcript accordingly.
+  Saved RDP credentials persist after the session ends; remove them through
+  Windows Credential Manager when no longer needed.
+- **Gallery exports grant temporary disk access.** The top-level AVD workflow
+  waits for imports, then revokes access to and deletes managed disks tagged
+  `ToBeCleaned=true`, waiting for each cleanup stage. That tag selects all matching
+  disks in the resource group, including disks from earlier runs. Do not apply
+  it to disks that must be retained. An interruption can leave disks or SAS access
+  behind; verify cleanup rather than assuming it succeeded. Individual gallery
+  imports with `-AsAJob` require caller-managed cleanup, while calls without the
+  switch request deletion before imports finish.
+  Verbose output can include SAS URLs; protect it and the transcript accordingly.
 - **Spot VMs can be interrupted.** This copy enables Spot pricing for the
   LocalBox client VM; confirm that this is suitable for the workload.
 - **Resource providers are registered at subscription scope.** Provider
@@ -467,7 +559,8 @@ The file defines helper functions for:
   retries, and post-deployment configuration (`New-JumpstartLocalBox`).
 - Creating the LocalBox resource group and deploying the Bicep template for
   each attempt (`New-JumpstartLocalBoxDeployment`).
-- Waiting for Azure Arc machines and the Azure Local cluster
+- Polling Azure Arc machines and waiting for Azure Local cluster connectivity,
+  subject to the readiness limitations described above
   (`Wait-AzConnectedMachine`).
 - Configuring Azure Monitor collection (`Set-LocalClusterInsightSetup`).
 - Configuring the LocalBox VM logical network (`New-VMLogicalNetwork`).
@@ -484,18 +577,49 @@ These functions are defined in a script that also runs the full workflow at the
 end of the file. It is therefore **not a function-only module**: dot-sourcing
 the file to import functions also executes its deployment workflow.
 
+### Password-generation helper
+
+The main workflow prompts for administrator credentials; it does not call
+`New-RandomPassword` to generate them. An individual deployment-helper call using
+the separate username/password parameter set defaults to an online-generated
+password copied to the clipboard.
+
+`New-RandomPassword` selects a length once per call, with an inclusive
+`minLength` (default 12) and exclusive `maxLength` (default 15), and reuses that
+length for every candidate. Local generation uses `System.Web.Security.Membership`;
+`-Online` retrieves a candidate from DinoPass. Both paths require network access
+for the Have I Been Pwned breach check. Generation retries have no attempt limit,
+and a breach-check request error terminates the call.
+
+`-AsSecureString` changes the returned value only; it does not prevent exposure
+through DinoPass or the clipboard when those options are used. For a locally
+generated 16-character password, the helper's help includes:
+
+```powershell
+New-RandomPassword -minLength 16 -maxLength 17 -nonAlphaChars 4 -AsSecureString
+```
+
+This example requires the function definition to be loaded and the local
+`System.Web` dependency to be available; do not dot-source the deployment script
+solely to run it.
+
 ### Function help
 
-All 16 helpers, including the `New-JumpstartLocalBox` coordinator and the nested
-`Test-PwnedPassword` helper, have
-comment-based help with a synopsis, description, and at least one example.
-Some parameter help has not yet caught up with the implementation:
-`New-AzLocalAVD` does not document its new `ClusterName` parameter, and
-`Set-LocalClusterInsightSetup` still describes `ClusterName` as fixed even though
-the supplied value is now honored. See the helper-level cluster selection notes
-above for current behavior. The deployment helper also documents its
+The script now has script-level comment-based help. All 16 helpers, including
+the `New-JumpstartLocalBox` coordinator and the nested `Test-PwnedPassword`
+helper, have comment-based help with a synopsis, description, parameter topics,
+examples, inputs, and outputs. The help documents operational limitations,
+credential and clipboard side effects, quota units and failure cases, the AVD job
+and cleanup paths, and helper-level cluster selection. The deployment helper documents its
 `Credential` parameter set as an alternative to separate administrator username
 and password parameters.
+
+Read the script-level help without starting a deployment:
+
+```powershell
+Get-Help .\New-JumpstartLocalBox.ps1 -Full
+Get-Help .\New-JumpstartLocalBox.ps1 -Examples
+```
 
 Read the help blocks in [`New-JumpstartLocalBox.ps1`](./New-JumpstartLocalBox.ps1)
 without running the deployment. In a session where the relevant helper definitions
@@ -506,11 +630,15 @@ Get-Help New-JumpstartLocalBox -Full
 Get-Help New-JumpstartLocalBoxDeployment -Full
 Get-Help Get-MicrosoftEdgeMarketPlaceImage -Examples
 Get-Help New-AzLocalAVD -Parameter AsAJob
+Get-Help New-RandomPassword -Parameter maxLength
 ```
 
 Do not dot-source the script solely to load help: doing so starts the deployment.
 The nested password-check helper is local to `New-RandomPassword`, not a
 standalone command available after loading the outer function.
+The script and all helpers except `Get-MicrosoftEdgeMarketPlaceImage` do not
+accept pipeline input. Marketplace discovery accepts cluster objects through
+`-Cluster`; it does not bind individual cluster properties from the pipeline.
 
 ### Marketplace discovery helper
 
@@ -518,13 +646,19 @@ standalone command available after loading the outer function.
 optional `ClusterName` (default: `localboxcluster`), or one or more Azure Stack HCI
 cluster objects through `-Cluster` or the pipeline. It uses the current Azure
 context and queries offers through the Azure Resource Manager batch endpoint.
-Use clusters in the active subscription.
+Use clusters in the active subscription. The offers request uses preview API
+version `2023-08-01-preview`.
 
-Without `-URN`, it lists every available SKU version. `-URN` accepts one or more
+Without `-URN`, it lists every available SKU version in the service's listing
+order. `-URN` accepts one or more
 `publisher:offer:sku:version` identifiers and applies the version-resolution rules
 described above. The default output is URN strings; `-AsObject` returns objects
 with `ClusterId`, `PublisherName`, `Offer`, `Sku`, and `Version`, which the import
 helper uses directly.
+Clusters outside the active subscription are skipped with a warning. Unknown
+publishers, offers, or SKUs produce no matching image; version fallback requires
+available versions for the requested offer and SKU. A handled web-request failure
+is reported with warnings and returns `$false` instead of image records.
 
 ## Troubleshooting and further reading
 
