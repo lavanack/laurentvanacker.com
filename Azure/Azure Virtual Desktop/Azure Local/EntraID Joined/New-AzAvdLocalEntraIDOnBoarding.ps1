@@ -23,77 +23,6 @@ param
 )
 
 #region Function Definitions
-
-function Enable-GuestManagement {
-    [CmdletBinding(PositionalBinding = $false)]
-    param
-    (
-        [Parameter(Mandatory = $True, ValueFromPipeline = $True, ValueFromPipelineByPropertyName = $false)]
-        [PSCustomObject[]] $VM,
-        [Parameter(Mandatory = $True)]
-        [ValidateNotNullOrEmpty()]
-        [PSCredential] $Credential,
-        [switch] $PassThru
-    )
-
-    begin {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'" 
-    }
-    process {
-        foreach ($CurrentVM in $VM) {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Processing '$($CurrentVM.Name)' ..."
-            #region checking we have at least the "Name", "Location", "ResourceGroupName" members
-            $DifferenceObject = ($CurrentVM.Psobject.Members | Where-Object -FilterScript { $_.MemberType -eq "NoteProperty" }).Name
-            $ReferenceObject = "Name", "Location", "ResourceGroupName"
-            $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -eq "=>"
-            if (-not($Succeeded)) {
-                Write-Warning -Message "The following object doesn't have the Name, Location, ResourceGroupName members (We skip it):`r`n$($DifferenceObject | Out-String)"
-                continue
-            }
-            #endregion
-
-            # Azure Local Guest Agent resource
-            $Path1 = "{0}/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default/guestAgents/default?api-version=2024-01-01" -f $CurrentVM.MachineId
-            $Path2 = "{0}/guestAgents/default?api-version=2024-01-01" -f $CurrentVM.VMInstanceId
-            $Path = "/subscriptions/$subscriptionId/resourceGroups/$($CurrentVM.ResourceGroupName)/providers/Microsoft.HybridCompute/machines/$($CurrentVM.Name)/providers/Microsoft.AzureStackHCI/virtualMachineInstances/guestAgents?api-version=2024-01-01"
-
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Path:`t$Path" 
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Path1:`t$Path1" 
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Path2:`t$Path2" 
-
-            $Body = @{
-                properties = @{
-                    provisioningAction = "install"
-                    credentials        = @{
-                        username = $Credential.UserName
-                        password = $Credential.GetNetworkCredential().Password
-                    }
-                }
-            } | ConvertTo-Json -Depth 10
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Body:`r`n$($Body | Out-String)" 
-
-            # Enable Guest Management
-            $Result = Invoke-AzRestMethod -Method PUT -Path $Path -Payload $Body
-
-            if ($Result.StatusCode -notin @(200, 201, 202)) {
-                throw "Guest Management activation failed: HTTP $($Result.StatusCode)"
-            }
-
-            # Check provisioning status
-            $Status = Invoke-AzRestMethod -Method GET -Path $Path
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Status:`r`n$($Status | Out-String)" 
-
-            if ($PassThru) {
-                $VM
-            }
-        }
-    }
-    end {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'" 
-    }
-
-}
-
 function Get-AzStackHciClusterVM {
     [CmdletBinding(PositionalBinding = $false)]
     param
@@ -259,8 +188,8 @@ function Add-AzVMAVDHybridExtension {
             #Installing the CloudDevice Extension
             foreach ($CurrentVM in $VM) {
                 Write-Host "Install the CloudDevice Extension on '$($CurrentVM.Name)' ..."
-                New-AzConnectedMachineExtension -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension' -ResourceGroupName $VMResourceGroup.ResourceGroupName -MachineName $CurrentVM.Name -Location $Location -Publisher 'Microsoft.AzureVirtualDesktop' -ExtensionType 'CloudDeviceExtension' -Setting $settings -ProtectedSetting $protectedSettings -verbose
-                Get-AzConnectedMachineExtension -ResourceGroupName $VMResourceGroup.ResourceGroupName -MachineName $CurrentVM.Name -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension'
+                New-AzConnectedMachineExtension -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension' -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Location $CurrentVM.Location -Publisher 'Microsoft.AzureVirtualDesktop' -ExtensionType 'CloudDeviceExtension' -Setting $settings -ProtectedSetting $protectedSettings -verbose
+                Get-AzConnectedMachineExtension -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension'
             }
             #region Checking status of the Session Hosts
             $subscriptionId = (Get-AzContext).Subscription.Id
@@ -318,6 +247,6 @@ else {
     if ($StackHciClusterVMs) {
         $SelectedStackHciClusterVMs = $StackHciClusterVMs | Out-GridView -PassThru
         $Credential = Get-Credential -Message "Guest OS administrator credentials" -UserName $env:USERNAME
-        $SelectedStackHciClusterVMs | Enable-GuestManagement -PassThru -Credential $Credential -Verbose | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -PooledHostPool $PooledHostPool -Verbose
+        $SelectedStackHciClusterVMs | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -PooledHostPool $PooledHostPool -Verbose
     }
 }

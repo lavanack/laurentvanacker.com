@@ -466,7 +466,7 @@ function New-AzureComputeGallery {
 
 	$ImgPuttyPowerShellCustomizerParams = @{  
 		PowerShellCustomizer = $true  
-		Name                 = 'Install Putty'  
+		Name                 = 'Install Putty'
 		RunElevated          = $true  
 		runAsSystem          = $true  
 		ScriptUri            = 'https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-Putty.ps1'

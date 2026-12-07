@@ -17,7 +17,8 @@ of the Sample Code.
 #>
 
 #Requires -Version 5.1
-#Requires -Modules Az.Accounts, Az.Automation, Az.Resources
+#Requires -Modules Az.Accounts, Az.Automation, Az.Resources, Microsoft.Graph.Applications, Microsoft.Graph.Authentication, Microsoft.Graph.Beta.Identity.DirectoryManagement
+
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param
@@ -529,7 +530,8 @@ function New-AzAPIAutomationAccountRuntimeEnvironment {
         [ValidateSet('5.1', '7.1', '7.4')]
         [string] $Version = "5.1",
         [Parameter(Mandatory = $false)]
-        [string[]] $Modules = @("Az.Accounts", "Az.DesktopVirtualization", "Az.Resources", "Az.Storage", "Microsoft.Graph.Authentication"),
+        #[string[]] $Modules = @("Az.Accounts", "Az.DesktopVirtualization", "Az.Resources", "Az.Storage", "Microsoft.Graph.Authentication"),
+        [string[]] $Modules = @("Az.Accounts", "Az.DesktopVirtualization", "Az.Resources", "Az.Storage"),
         [Parameter(Mandatory = $false)]
         [hashtable] $DefaultPackages = @{"Az" = "11.2.0" },
         [Parameter(Mandatory = $false)]
@@ -1013,13 +1015,57 @@ catch {
  
 # Object ID de la System Assigned Managed Identity
 # Microsoft Graph Service Principal
-$GraphSP = Get-MgServicePrincipal -Filter "appId eq '00000003-0000-0000-c000-000000000000'"
- 
-# Permission Group.Read.All
-$AppRole = $GraphSP.AppRoles | Where-Object { ($_.Value -eq "Group.Read.All") -and ($_.AllowedMemberTypes -contains "Application") }
+$GraphSP = Get-MgServicePrincipal -Filter "appId eq '00000003-0000-0000-c000-000000000000'" -Property @("Id", "AppRoles")
+
+# Required permissions
+$Permissions = @(
+    "Application.Read.All"
+    "Group.Read.All"
+)
+
+# Retrieve existing assignments
+$ExistingAssignments = @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $AutomationAccount.Identity.PrincipalId -All)
+
+#region Assigning permissions
+foreach ($CurrentPermission in $Permissions) {
+    $AppRole = $GraphSP.AppRoles | Where-Object -FilterScript { ($_.Value -eq $CurrentPermission) -and ($_.AllowedMemberTypes -contains "Application")}
+
+    if (-not $AppRole) {
+        throw "Permission not found: $CurrentPermission"
+    }
+
+    $AlreadyAssigned = $ExistingAssignments | Where-Object -FilterScript { ($_.ResourceId -eq $GraphSP.Id) -and ($_.AppRoleId -eq $AppRole.Id) }
+
+    if ($AlreadyAssigned) {
+        Write-Host -Object "$Permission already assigned."
+        continue
+    }
+
+    New-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $AutomationAccount.Identity.PrincipalId -PrincipalId $AutomationAccount.Identity.PrincipalId -ResourceId $GraphSP.Id -AppRoleId $AppRole.Id -ErrorAction Stop
+
+    Write-Host -Object "$Permission assigned successfully." -ForegroundColor Green
+}
+#endregion
+
+#region Checking assigned permissions
+$Assignments = Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $AutomationAccount.Identity.PrincipalId -All
+
+$Results = $Assignments | Where-Object -FilterScript -FilterScript { $_.ResourceId -eq $GraphSP.Id } | ForEach-Object {
+    $Assignment = $_
+    $Role = $GraphSP.AppRoles | Where-Object -FilterScript { $_.Id -eq $Assignment.AppRoleId }
+
+    [PSCustomObject]@{
+        ManagedIdentity = $AutomationAccountName
+        Permission      = $Role.Value
+        Resource        = $Assignment.ResourceDisplayName
+        AppRoleId       = $Assignment.AppRoleId
+    }
+}
+$Results | Format-Table -AutoSize
+#endregion
+
  
 # Attribution de la permission
-New-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $AutomationAccount.Identity.PrincipalId -PrincipalId $AutomationAccount.Identity.PrincipalId -ResourceId $GraphSP.Id -AppRoleId $AppRole.Id
 #endregion
 #endregion
 

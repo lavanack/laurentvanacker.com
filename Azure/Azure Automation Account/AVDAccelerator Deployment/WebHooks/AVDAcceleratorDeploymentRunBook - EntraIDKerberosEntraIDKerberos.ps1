@@ -15,7 +15,7 @@ Our suppliers from and against any claims or lawsuits, including
 attorneys' fees, that arise or result from the use or distribution
 of the Sample Code.
 #>
-#requires -Version 5.1 -Modules Az.Accounts, Az.DesktopVirtualization, Az.Resources, Az.Storage, Microsoft.Graph.Authentication
+#requires -Version 5.1 -Modules Az.Accounts, Az.DesktopVirtualization, Az.Resources, Az.Storage #, Microsoft.Graph.Authentication
 [CmdletBinding()]
 Param(
 	[Parameter(Mandatory = $true, HelpMessage = "Webhook data object containing HostPool information")]
@@ -74,7 +74,8 @@ try {
 		Write-Output -InputObject "Authenticating to Azure using managed identity..."
 		try {
 			#region Importing Modules
-			Import-Module Az.Accounts, Az.DesktopVirtualization, Az.Resources, Az.Storage, Microsoft.Graph.Authentication -Force
+			#Import-Module Az.Accounts, Az.DesktopVirtualization, Az.Resources, Az.Storage, Microsoft.Graph.Authentication -Force
+			Import-Module Az.Accounts, Az.DesktopVirtualization, Az.Resources, Az.Storage -Force
 			#endregion
 
 			#region Azure connection
@@ -114,7 +115,6 @@ try {
 	Write-Output -InputObject "`$TemplateUri: $TemplateUri"
 	$AVDVmLocalAdminCredentialName = "AVDVmLocalAdminCredential"
 	$AVDVmLocalAdminCredential = Get-AutomationPSCredential -Name $AVDVmLocalAdminCredentialName
-
 	Write-Output -InputObject "`$AVDVmLocalAdminCredential UserName: $($AVDVmLocalAdminCredential.UserName)"
 	Write-Output -InputObject "`$AVDVmLocalAdminCredential Password: $($AVDVmLocalAdminCredential.GetNetworkCredential().Password)"
 
@@ -130,6 +130,15 @@ try {
 	else {
 		Write-Error -Message "'$VNET' is not well formatted ..." -ErrorAction Stop
 	}
+
+    $avdServicePrincipalObjectId = $(Get-AzADServicePrincipal -DisplayName 'Azure Virtual Desktop').Id
+	Write-Output -InputObject "`$avdServicePrincipalObjectId: $avdServicePrincipalObjectId"
+    $AVDUsersEntraIDGroupName = "AVD Users"
+	Write-Output -InputObject "`$AVDUsersEntraIDGroupName: $AVDUsersEntraIDGroupName"
+    $AVDUsersEntraIDGroup = Get-AzADGroup -DisplayName $AVDUsersEntraIDGroupName
+    $avdSecurityGroups = @(@{"displayName" = $AVDUsersEntraIDGroup.DisplayName; "objectId" = $AVDUsersEntraIDGroup.Id})
+	Write-Output -InputObject "`$avdSecurityGroups: $($avdSecurityGroups | Out-String)"
+
 
 	$TemplateParameterObject = @{ 
 		deploymentPrefix                              = "$trn"
