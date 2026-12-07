@@ -12,11 +12,7 @@
             "type": "string"
         }
     },
-
-    "variables": {
-    },
-
-
+    "variables": {},
     "resources": [
         {
             "name": "[parameters('imageTemplateName')]",
@@ -32,13 +28,10 @@
                 "type": "UserAssigned",
                 "userAssignedIdentities": {
                     "<imgBuilderId>": {}
-
                 }
             },
-
             "properties": {
                 "buildTimeoutInMinutes": 360,
-
                 "vmProfile": {
                     "vmSize": "Standard_D8s_v6",
                     "osDiskSizeGB": 127
@@ -64,84 +57,98 @@
                         "name": "Install Visual Studio Code",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-CustomVSCode.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-VSCode.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Python",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-Python.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-Python.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Visual C++Redistributable",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-VisualCPlusPlusRedistributable.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-VisualCPlusPlusRedistributable.ps1"
                     },
-					{
-						"name": "VisualCPlusPlusRedistributableWindowsRestart",
+                    {
+                        "name": "Visual C++Redistributable Windows Restart",
                         "type": "WindowsRestart",
                         "restartCheckCommand": "",
                         "restartCommand": "",
                         "restartTimeout": "10m"
-					},
+                    },
                     {
                         "type": "PowerShell",
                         "name": "Install JupyterLab",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-JupyterLab.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-JupyterLab.ps1"
+                    },
+                    {
+                        "type": "PowerShell",
+                        "name": "Install Python Tools",
+                        "runElevated": true,
+                        "runAsSystem": true,
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-PythonTools.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Git",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-Git.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-Git.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Azure CLI",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-AzureCLI.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-AzureCLI.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install AzCopy",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-AzCopy.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-AzCopy.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install DockerCLI",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-DockerCLI.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-DockerCLI.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install DockerBuildX",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-DockerBuildX.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-DockerBuildX.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Azure Storage Explorer",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-AzureStorageExplorer.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-AzureStorageExplorer.ps1"
                     },
                     {
                         "type": "PowerShell",
                         "name": "Install Postman",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/refs/heads/master/Azure/Azure%20VM%20Image%20Builder/Install-Postman.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-PostMan.ps1"
+                    },
+                    {
+                        "type": "PowerShell",
+                        "name": "Install Putty",
+                        "runElevated": true,
+                        "runAsSystem": true,
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Install-Putty.ps1"
                     },
                     {
                         "type": "WindowsUpdate",
@@ -152,10 +159,10 @@
                         ],
                         "updateLimit": 40
                     },
-					{
-						"name": "WindowsUpdateWindowsRestart",
-						"type": "WindowsRestart"
-					},
+                    {
+                        "name": "WindowsUpdate Windows Restart",
+                        "type": "WindowsRestart"
+                    },
                     {
                         "type": "PowerShell",
                         "name": "Disable AutoUpdates",
@@ -163,7 +170,6 @@
                         "runAsSystem": true,
                         "scriptUri": "https://raw.githubusercontent.com/Azure/RDS-Templates/master/CustomImageTemplateScripts/CustomImageTemplateScripts_2023-07-31/DisableAutoUpdates.ps1"
                     }
-
                 ],
                 "distribute": [
                     {

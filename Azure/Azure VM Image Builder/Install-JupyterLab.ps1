@@ -1,4 +1,4 @@
-﻿<#
+<#
 This Sample Code is provided for the purpose of illustration only
 and is not intended to be used in a production environment.  THIS
 SAMPLE CODE AND ANY RELATED INFORMATION ARE PROVIDED "AS IS" WITHOUT
@@ -17,7 +17,16 @@ of the Sample Code.
 #>
 #Installing JupyterLab
 
-#region Installing Python 
-#pip install --no-cache-dir --quiet JupyterLab
-pip install --no-cache-dir JupyterLab
+#region Installing JupyterLab 
+#$Python = (Get-Command -Name python).Source
+$Python = "python"
+& $Python --version
+& $Python -m pip --version
+
+
+& $Python -m pip install --upgrade pip
+Write-Host -Object "Installing JupyterLab ..."
+& $Python -m pip install --upgrade --no-cache-dir --quiet jupyterlab --no-warn-script-location
+& $Python -m pip show jupyterlab
+& $Python -m jupyterlab --version
 #endregion 

@@ -18,16 +18,106 @@ of the Sample Code.
 
 # Prerequisites: https://jumpstart.azure.com/azure_jumpstart_localbox/deployment_az
 
-#requires -Version 5 #-Modules Az.Accounts, Az.Compute, Az.Quota, Az.Resources, Az.StackHCI, Az.StackHCIVM
+#requires -Version 5 -Modules 'Az.Accounts', 'Az.Resources', 'Az.Compute', 'Az.Network', 'Az.Quota', 'Az.Security', 'Az.ConnectedMachine', 'Az.Monitor', 'Az.OperationalInsights', 'Az.StackHCI', 'Az.StackHCIVM'
 
+<#
+.SYNOPSIS
+Deploys and configures an Azure Arc Jumpstart LocalBox lab.
+
+.DESCRIPTION
+Signs in to Azure when needed, registers required resource providers, verifies
+Bicep and Git are available, and clones or updates the Microsoft azure_arc
+repository. Prompts for VM administrator credentials and tries candidate hosting
+and Azure Local instance regions using quota checks before deployment.
+
+After deployment, configures public DNS and just-in-time RDP access, opens Remote
+Desktop, waits for the cluster, configures monitoring and a logical network, and
+optionally builds images and VMs for Azure Virtual Desktop. Applies a CanNotDelete
+resource group lock after configuration. Azure resource creation incurs charges;
+the orchestration enables Spot pricing and automatic cluster upgrades.
+
+.PARAMETER Location
+Specifies candidate Azure hosting regions that support Log Analytics workspaces.
+When omitted, discovers supported regions and tries them in sorted order.
+
+.PARAMETER azureLocalInstanceLocation
+Specifies candidate Azure Local instance regions. When omitted, tries the regions
+listed in the parameter validation set.
+
+.PARAMETER vmSize
+Specifies Standard_E32s_v5 or Standard_E32s_v6 for the LocalBox host VM.
+Defaults to Standard_E32s_v6.
+
+.PARAMETER SubscriptionId
+Specifies the subscription used for quota checks. Defaults to the current Azure
+context's subscription. This parameter does not switch the deployment context.
+
+.PARAMETER GitDir
+Specifies the parent directory for the azure_arc clone. Defaults to
+C:\Source Control\GitHub\Cloned repositories. An existing clone is updated with git pull.
+
+.PARAMETER AVD
+Builds Marketplace and Azure Compute Gallery images and creates Azure Local VMs.
+Waits for provisioning; does not create an AVD host pool or register session hosts.
+
+.EXAMPLE
+.\New-JumpstartLocalBox.ps1 -Location 'centralus' -azureLocalInstanceLocation 'southcentralus'
+
+Deploys and configures LocalBox using the specified hosting and instance regions.
+
+.EXAMPLE
+.\New-JumpstartLocalBox.ps1 -Location 'eastus' -azureLocalInstanceLocation 'eastus' -AVD
+
+Also imports images and creates VMs after configuring the LocalBox cluster.
+
+.EXAMPLE
+.\New-JumpstartLocalBox.ps1 -Location 'centralus', 'eastus' -azureLocalInstanceLocation 'southcentralus', 'eastus' -Verbose
+
+Tries the supplied hosting regions in order, testing the supplied instance regions
+within each hosting region. Writes diagnostic details to the verbose stream.
+
+.INPUTS
+None. Parameters are supplied by name, not through the pipeline.
+
+.OUTPUTS
+Emits provider registration details, transcript status, and the monitoring
+configuration summary, along with any uncaptured helper output. Does not return
+a single deployment result object.
+
+.NOTES
+Requires an interactive Windows session, compatible Az modules, Git, Bicep, and
+Azure permissions for provider registration and resource deployment. The script
+declares PowerShell 5 as its minimum; guest network setup invokes PowerShell 7
+(pwsh) on LocalBox-Client. Select the intended Azure context before running,
+including before parameter validation that queries Azure.
+
+Writes a timestamped transcript beside the script. RDP credentials are stored in
+Windows Credential Manager and displayed in console output; the generated Bicep
+parameter file also contains the administrator password. Protect these artifacts.
+Some readiness loops have no timeout. Remove the resource group lock before
+deleting the lab. Spot VMs can be evicted; quota checks do not guarantee Spot
+capacity. The script does not support WhatIf or Confirm.
+
+Use Get-Help .\New-JumpstartLocalBox.ps1 -Full to read this topic without
+starting a deployment. Dot-sourcing the script also executes its main workflow;
+it is not a function-only import.
+
+.LINK
+https://jumpstart.azure.com/azure_jumpstart_localbox/deployment_az
+#>
 [CmdletBinding(PositionalBinding = $false)]
 param
 (
-    # Log Analytics workspace regions:
-    [ValidateScript({ $_ -in $($OperationalInsightLocations = ((Get-AzResourceProvider -ProviderNamespace 'Microsoft.OperationalInsights').ResourceTypes | Where-Object -FilterScript { $_.ResourceTypeName -eq 'workspaces' }).Locations; (Get-AzLocation | Where-Object -FilterScript { $_.DisplayName -in $OperationalInsightLocations }).Location) })]
+    # Validate hosting regions against the Log Analytics provider's supported locations.
+    [ValidateScript({ ($_ -in $($OperationalInsightLocations = ((Get-AzResourceProvider -ProviderNamespace 'Microsoft.OperationalInsights').ResourceTypes | Where-Object -FilterScript { $_.ResourceTypeName -eq 'workspaces' }).Locations; (Get-AzLocation | Where-Object -FilterScript { $_.DisplayName -in $OperationalInsightLocations }).Location)) })]
     [string[]] $Location,
     [ValidateSet('australiaeast', 'southcentralus', 'eastus', 'westeurope', 'southeastasia', 'canadacentral', 'japaneast', 'centralindia')]
     [string[]] $azureLocalInstanceLocation,
+    [ValidateSet('Standard_E32s_v5', 'Standard_E32s_v6')]
+    [string] $vmSize = 'Standard_E32s_v6',
+    [string] $SubscriptionId = (Get-AzContext).Subscription.Id,
+    # Parent directory for the upstream azure_arc clone.
+    [string] $GitDir = "C:\Source Control\GitHub\Cloned repositories",
     [switch] $AVD
 )
 <#
@@ -40,6 +130,7 @@ trap {
 
 #region Function definitions
 # Adapted from https://adamtheautomator.com/powershell-random-password/
+
 <#
 .SYNOPSIS
 Generates a password that meets Azure virtual machine complexity requirements.
@@ -52,9 +143,11 @@ copied to the clipboard.
 
 .PARAMETER minLength
 Specifies the inclusive minimum length used when selecting a random password length.
+Defaults to 12.
 
 .PARAMETER maxLength
 Specifies the exclusive maximum length used when selecting a random password length.
+Defaults to 15 and must be greater than minLength.
 
 .PARAMETER AsSecureString
 Returns the generated password as a SecureString instead of plain text.
@@ -63,20 +156,56 @@ Returns the generated password as a SecureString instead of plain text.
 Copies the generated password to the clipboard.
 
 .PARAMETER nonAlphaChars
-Specifies how many non-alphanumeric characters the local generator should include.
+Specifies the minimum number of non-alphanumeric characters for local generation.
+Defaults to 3; available only in the GeneratePassword parameter set.
 
 .PARAMETER Online
 Uses the DinoPass service instead of the local System.Web password generator.
+The requested length is selected using minLength and maxLength.
+
+.EXAMPLE
+New-RandomPassword -Online -AsSecureString
+
+Retrieves and checks a password, then returns it as a SecureString.
+
+.EXAMPLE
+New-RandomPassword -minLength 16 -maxLength 17 -nonAlphaChars 4 -AsSecureString
+
+Generates a 16-character password locally with at least four non-alphanumeric
+characters, checks it for known breaches, and returns it as a SecureString.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+System.String
+System.Security.SecureString
+Returns plain text by default, or a SecureString when AsSecureString is specified.
+
+.NOTES
+Local generation requires System.Web.Security.Membership, normally available in
+Windows PowerShell on .NET Framework rather than PowerShell 7. Both sources
+require network access for the breach check. Online generation also retrieves
+the password from DinoPass; AsSecureString only changes the returned value and
+does not prevent clipboard exposure when ClipBoard is also specified.
+The length is selected once per call and reused for every candidate. Generation
+retries have no attempt limit; a breach-check request error terminates the call.
+
+.LINK
+https://learn.microsoft.com/azure/virtual-machines/windows/faq#what-are-the-password-requirements-when-creating-a-vm-
+
+.LINK
+https://haveibeenpwned.com/API/v3#PwnedPasswords
 #>
 function New-RandomPassword {
     [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'GeneratePassword')]
     param
     (
         [ValidateRange(12, 122)]
-        [int] $minLength = 12, ## characters
+        [int] $minLength = 12,
         [ValidateRange(13, 123)]
         [ValidateScript({ $_ -gt $minLength })]
-        [int] $maxLength = 15, ## characters
+        [int] $maxLength = 15,
         [switch] $AsSecureString,
         [switch] $ClipBoard,
         [Parameter(ParameterSetName = 'GeneratePassword')]
@@ -86,7 +215,6 @@ function New-RandomPassword {
     )
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
-    # Uses the k-anonymity API: only the first five SHA-1 characters leave this computer.
     <#
     .SYNOPSIS
     Checks a password against the Have I Been Pwned Pwned Passwords service.
@@ -105,10 +233,20 @@ function New-RandomPassword {
 
     Checks a candidate password before New-RandomPassword returns it.
 
+    .INPUTS
+    None. This function does not accept pipeline input.
+
     .OUTPUTS
     System.Management.Automation.PSCustomObject
     Returns a PSCustomObject with PasswordCompromised (Boolean) and Occurrences
     (Int64) properties. Occurrences is zero when the password was not found.
+
+    .NOTES
+    Defined inside New-RandomPassword for use during candidate validation, not as
+    a separately imported helper. Requires outbound HTTPS access to api.pwnedpasswords.com.
+
+    .LINK
+    https://haveibeenpwned.com/API/v3#SearchingPwnedPasswordsByRange
     #>
     function Test-PwnedPassword {
         [CmdletBinding(PositionalBinding = $false)]
@@ -121,14 +259,13 @@ function New-RandomPassword {
         # Calculate the SHA-1 hash required by the Pwned Passwords range API.
         $sha1 = [System.BitConverter]::ToString([System.Security.Cryptography.SHA1]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Password))).Replace('-', '').ToUpper()
 
-        # Split the hash so the API can return possible suffix matches for the prefix.
+        # Only the five-character prefix is sent; compare candidate suffixes locally.
         $prefix = $sha1.Substring(0, 5)
         $suffix = $sha1.Substring(5)
 
         try {
             $response = Invoke-RestMethod -Uri "https://api.pwnedpasswords.com/range/$prefix" -Method Get -Headers @{ "User-Agent" = "PowerShell" }
 
-            # A matching suffix indicates the password has appeared in a known breach.
             foreach ($line in $response -split "`n") {
                 $parts = $line.Trim() -split ':'
 
@@ -167,12 +304,9 @@ function New-RandomPassword {
             Add-Type -AssemblyName 'System.Web'
             $RandomPassword = [System.Web.Security.Membership]::GeneratePassword($length, $nonAlphaChars)
         }
-        # Apply the same complexity, prohibited-value, and breach checks to either password source.
     } Until (($RandomPassword -notin $ProhibitedPasswords) -and (($RandomPassword -match '[A-Z]') -and ($RandomPassword -match '[a-z]') -and ($RandomPassword -match '\d') -and ($RandomPassword -match '\W') -and (-not((Test-PwnedPassword -Password $RandomPassword).PasswordCompromised))))
 
-    #Write-Host -Object "The password is : $RandomPassword"
     if ($ClipBoard) {
-        #Write-Verbose -Message "The password has beeen copied into the clipboard (Use Win+V) ..."
         $RandomPassword | Set-Clipboard
     }
     if ($AsSecureString) {
@@ -214,8 +348,24 @@ Prompts for credentials, saves them for the target, copies the target name to th
 clipboard, displays the credentials, and opens a full-screen Remote Desktop
 connection.
 
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
 None.
+
+.NOTES
+Requires an interactive Windows desktop, cmdkey, mstsc, and clipboard support.
+Saved credentials persist beyond the RDP session; remove them through Windows
+Credential Manager when they are no longer needed. Prompt automation uses fixed
+keystrokes and is sensitive to window focus and prompt language. Connection
+automation errors are reported as warnings, not terminating errors.
+
+.LINK
+https://learn.microsoft.com/windows-server/administration/windows-commands/cmdkey
+
+.LINK
+https://learn.microsoft.com/windows-server/administration/windows-commands/mstsc
 #>
 function Add-RDPCredential {
     [CmdletBinding()]
@@ -230,35 +380,39 @@ function Add-RDPCredential {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
     # Escape the password for cmd.exe before storing the RDP credentials.
     Start-Process -FilePath "$env:comspec" -ArgumentList "/c", "cmdkey /generic:$ComputerName /user:$($Credential.UserName) /pass:$($Credential.GetNetworkCredential().Password -replace "(\W)", '^$1')" -Wait
-    # Copy the destination name so it is ready to paste into other connection workflows.
     $ComputerName | Set-Clipboard 
     Write-Host -Object "Your RDP credentials (login/password) are $($Credential.UserName)/$($Credential.GetNetworkCredential().Password) for '$ComputerName'" -ForegroundColor Green
     if ($Connect) {
         $MSTSCProcess = Start-Process -FilePath "mstsc" -ArgumentList "/v:$ComputerName /f" -PassThru -WindowStyle Normal
-        Do {
+        try {
+            Do {
+                Start-Sleep -Seconds 1
+                $MSTSCProcess = Get-Process -Id $MSTSCProcess.Id -ErrorAction Stop
+            } While ([string]::IsNullOrEmpty($MSTSCProcess.MainWindowtitle)) 
+            #region Bring the RDP window to the foreground
+            $signature = '
+            [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern int SetForegroundWindow(IntPtr hwnd);
+            '
+            $type = Add-Type -MemberDefinition $signature -Name xShowWindow -PassThru
+            $hwnd = $MSTSCProcess.MainWindowHandle
+            $null = $type::ShowWindow($hwnd, 5)
+            $null = $type::SetForegroundWindow($hwnd) 
             Start-Sleep -Seconds 1
-            $MSTSCProcess = Get-Process -Id $MSTSCProcess.Id -ErrorAction Stop
-        } While ([string]::IsNullOrEmpty($MSTSCProcess.MainWindowtitle)) 
-        #region Bring the RDP window to the foreground
-        $signature = '
-        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
-        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-        [DllImport("user32.dll")] public static extern int SetForegroundWindow(IntPtr hwnd);
-        '
-        $type = Add-Type -MemberDefinition $signature -Name xShowWindow -PassThru
-        $hwnd = $MSTSCProcess.MainWindowHandle
-        $null = $type::ShowWindow($hwnd, 5)
-        $null = $type::SetForegroundWindow($hwnd) 
-        Start-Sleep -Seconds 1
-        #endregion
-        #region Confirm the RDP connection prompts
-        $wshell = New-Object -ComObject wscript.shell;
-        # $null = $wshell.AppActivate((Get-Process -Id $MSTSCProcess.Id -ErrorAction Stop).MainWindowtitle, $true)
-        Start-Sleep -Milliseconds 100
-        $wshell.SendKeys('d')
-        Start-Sleep -Milliseconds 100
-        $wshell.SendKeys('y')
-        #endregion
+            #endregion
+            #region Confirm the RDP connection prompts
+            $wshell = New-Object -ComObject wscript.shell;
+            # $null = $wshell.AppActivate((Get-Process -Id $MSTSCProcess.Id -ErrorAction Stop).MainWindowtitle, $true)
+            Start-Sleep -Milliseconds 100
+            $wshell.SendKeys('d')
+            Start-Sleep -Milliseconds 100
+            $wshell.SendKeys('y')
+            #endregion
+        }
+        catch {
+            Write-Warning "$($_.Exception.Message)"
+        }
     }
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
 }
@@ -266,6 +420,7 @@ function Add-RDPCredential {
 #region Azure Quota Function
 # Adapted from:
 # https://github.com/lavanack/laurentvanacker.com/blob/master/Azure/Azure%20Virtual%20Machine/Get-AzQuotaData.ps1
+
 <#
 .SYNOPSIS
 Returns regional Azure Compute quota for one or more resource families.
@@ -273,15 +428,46 @@ Returns regional Azure Compute quota for one or more resource families.
 .DESCRIPTION
 Queries the quota limit and current usage for each subscription, location, and
 resource name combination, then calculates remaining capacity and percentage free.
+These are quota figures, not a check of physical VM availability.
 
 .PARAMETER Location
-Specifies the Azure regions to query.
+Specifies the Azure regions to query. Defaults to all locations returned by Get-AzLocation.
 
 .PARAMETER ResourceName
 Specifies Compute quota resource names, such as virtualMachines or a VM family.
+Defaults to virtualMachines.
 
 .PARAMETER SubscriptionId
-Specifies the Azure subscriptions to query.
+Specifies the Azure subscriptions to query. Defaults to all subscriptions returned by Get-AzSubscription.
+
+.EXAMPLE
+Get-AzVMQuota -Location 'australiaeast' -ResourceName 'virtualMachines'
+
+Retrieves virtual machine quota and usage for Australia East in the available subscriptions.
+
+.EXAMPLE
+Get-AzVMQuota -Location 'eastus' -ResourceName 'standardESv6Family' -SubscriptionId (Get-AzContext).Subscription.Id
+
+Queries E-series v6 family vCPU quota in the active subscription only. Family
+quota is measured in vCPUs, unlike the virtualMachines resource's VM count.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Returns SubscriptionId, Location, ResourceName, Limit, Usage, Available, and
+PercentFree. Available uses the queried resource's units; PercentFree is a
+formatted percentage string.
+
+.NOTES
+Requires Microsoft.Quota registration and permission to read quota and usage in
+each requested subscription. Query failures produce warnings, but the subsequent
+arithmetic is not guarded against missing limits or zero quota; a valid result
+is not guaranteed for those cases.
+
+.LINK
+https://learn.microsoft.com/azure/quotas/view-quotas
 #>
 function Get-AzVMQuota {
     [CmdletBinding(PositionalBinding = $false)]
@@ -334,10 +520,37 @@ Queries the Microsoft.Compute cores quota and usage in each requested region and
 returns the remaining core capacity as structured objects.
 
 .PARAMETER Location
-Specifies the Azure regions to query.
+Specifies the Azure regions to query. Defaults to all locations returned by Get-AzLocation.
 
 .PARAMETER SubscriptionId
-Specifies the Azure subscriptions to query.
+Specifies the Azure subscriptions to query. Defaults to all subscriptions returned by Get-AzSubscription.
+
+.EXAMPLE
+Get-AzCoreQuota -Location 'australiaeast'
+
+Retrieves regional vCPU quota and usage in the available subscriptions.
+
+.EXAMPLE
+Get-AzCoreQuota -Location 'eastus' -SubscriptionId (Get-AzContext).Subscription.Id
+
+Queries total regional vCPU quota in the active subscription only.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Returns SubscriptionId, Location, ResourceName, Limit, Usage, Available, and
+PercentFree. ResourceName is cores; Limit, Usage, and Available are vCPU counts.
+PercentFree is a formatted percentage string.
+
+.NOTES
+Queries the cores resource, not the separate Spot vCPU quota. Query failures
+produce warnings, but arithmetic is not guarded against missing limits or zero
+quota. Do not treat an unavailable result as proof of deployable capacity.
+
+.LINK
+Get-AzVMQuota
 #>
 function Get-AzCoreQuota {
     [CmdletBinding(PositionalBinding = $false)]
@@ -380,20 +593,48 @@ function Get-AzCoreQuota {
 
 <#
 .SYNOPSIS
-Calculates how many virtual machines of a requested SKU can be deployed.
+Returns a quota-based capacity estimate for requested VM SKUs.
 
 .DESCRIPTION
-Combines the VM-family quota with the total regional core quota. The lower of those
-two capacities is returned because both quota constraints must permit a deployment.
+Queries VM-family quota and total regional core quota. Compares the remaining
+family quota directly with the regional core quota divided by the SKU's vCPU
+count, returning the lower value. The family figure is not divided by the vCPU
+count, so Available is not a guaranteed deployable VM count. Does not check
+physical capacity or SKU deployment restrictions.
 
 .PARAMETER Location
-Specifies the Azure regions to evaluate.
+Specifies the Azure regions to evaluate. Defaults to all locations returned by Get-AzLocation.
 
 .PARAMETER SubscriptionId
-Specifies the Azure subscriptions to evaluate.
+Specifies the Azure subscriptions to evaluate. Defaults to all subscriptions returned by Get-AzSubscription.
 
 .PARAMETER ComputeResourceSku
-Specifies one or more Azure virtual machine SKU names.
+Specifies one or more Azure virtual machine SKU names. Also accepts the alias Sku.
+
+.EXAMPLE
+Get-AzAvailableComputeResourceSku -Location 'australiaeast' -ComputeResourceSku 'Standard_E32s_v6'
+
+Calculates a quota-based estimate for the specified VM size in Australia East.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Returns SubscriptionId, Location, ComputeResourceSku, AvailablePerVMQuota,
+AvailablePerCoreQuota, and Available properties.
+
+.NOTES
+AvailablePerVMQuota contains remaining family vCPUs despite its name.
+AvailablePerCoreQuota is a whole-VM count based on regional cores. This helper
+does not query the separate Spot quota, even when the caller deploys a Spot VM.
+Underlying quota query failures can prevent a usable estimate.
+
+.LINK
+Get-AzVMQuota
+
+.LINK
+Get-AzCoreQuota
 #>
 function Get-AzAvailableComputeResourceSku {
     [CmdletBinding(PositionalBinding = $false)]
@@ -430,7 +671,7 @@ function Get-AzAvailableComputeResourceSku {
                 Write-Verbose -Message "`$AvailablePerVMQuota: $AvailablePerVMQuota"
                 $AvailablePerCoreQuota = [math]::Floor($CoreQuota.Available / $vCPUs)
                 Write-Verbose -Message "`$AvailablePerCoreQuota: $AvailablePerCoreQuota"
-                # Deployable capacity is constrained by whichever quota is exhausted first.
+                # Compare raw family availability with the regional quota expressed as a VM count.
                 $Available = [math]::min($AvailablePerVMQuota, $AvailablePerCoreQuota)
                 Write-Verbose -Message "`$Available: $Available"
                 [PSCustomObject]@{"SubscriptionId" = $CurrentSubscriptionId; "Location" = $CurrentLocation; ComputeResourceSku = $CurrentComputeResourceSku; AvailablePerVMQuota = $AvailablePerVMQuota; AvailablePerCoreQuota = $AvailablePerCoreQuota; Available = $Available } 
@@ -449,73 +690,118 @@ Deploys an Azure Arc Jumpstart LocalBox environment from Bicep.
 .DESCRIPTION
 Builds Azure Naming Tool-based resource names, creates a resource group, generates
 a Bicep parameter file, launches the Azure portal deployment view, and submits the
-resource-group deployment. A failed deployment schedules the resource group for
-removal and returns false; a successful deployment returns true.
+resource-group deployment. A non-Succeeded provisioning state schedules the
+resource group for removal and returns a result with Succeeded set to false.
+After a successful deployment, configures public DNS and just-in-time RDP access,
+stores administrator credentials, and opens Remote Desktop before returning a
+result with Succeeded set to true. Terminating errors can interrupt this workflow.
 
 .PARAMETER tenantId
-Specifies the Microsoft Entra tenant ID used by the deployment.
+Specifies the Microsoft Entra tenant ID used by the deployment. Defaults to the
+ID returned by Get-AzTenant.
 
 .PARAMETER spnProviderId
 Specifies the object ID of the Azure Stack HCI resource provider service principal.
+Defaults to the service principal named Microsoft.AzureStackHCI Resource Provider.
 
 .PARAMETER windowsAdminUsername
 Specifies the administrator username for the deployed Windows virtual machine.
+Defaults to the USERNAME environment variable; cannot be combined with Credential.
 
 .PARAMETER windowsAdminPassword
 Specifies the administrator password passed to the Bicep deployment.
+Defaults to an online-generated password copied to the clipboard. Cannot be
+combined with Credential.
+
+.PARAMETER Credential
+Specifies the administrator credentials instead of windowsAdminUsername and windowsAdminPassword.
 
 .PARAMETER logAnalyticsWorkspaceName
-Specifies the Log Analytics workspace name.
+Specifies the Log Analytics workspace name. Defaults to LocalBox-Workspace.
 
 .PARAMETER natDNS
-Specifies the DNS server used by the nested environment.
+Specifies the DNS server used by the nested environment. Defaults to 8.8.8.8.
 
 .PARAMETER githubAccount
-Specifies the GitHub account containing the Jumpstart source repository.
+Specifies the GitHub account containing the Jumpstart source repository. Defaults to microsoft.
 
 .PARAMETER githubBranch
-Specifies the source repository branch used by the deployment.
+Specifies the source repository branch used by the deployment. Defaults to main.
 
 .PARAMETER deployBastion
-Controls whether Azure Bastion is deployed.
+Controls whether Azure Bastion is deployed. Accepts a Boolean value as a string;
+defaults to false.
 
 .PARAMETER location
 Specifies the Azure region for the resource group and supporting resources.
+Defaults to australiasoutheast.
 
 .PARAMETER azureLocalInstanceLocation
-Specifies the Azure region represented by the Azure Local instance.
+Specifies the Azure region represented by the Azure Local instance. Defaults to australiaeast.
 
 .PARAMETER rdpPort
-Specifies the RDP port exposed by the deployment.
+Specifies the RDP port exposed by the deployment and its JIT policy. Defaults to 3389.
 
 .PARAMETER autoDeployClusterResource
-Controls automatic deployment of the Azure Local cluster resource.
+Controls automatic deployment of the Azure Local cluster resource. Accepts a
+Boolean value as a string; defaults to true.
 
 .PARAMETER autoUpgradeClusterResource
-Controls automatic upgrade of the Azure Local cluster resource.
+Controls automatic upgrade of the Azure Local cluster resource. Accepts a
+Boolean value as a string; defaults to false.
 
 .PARAMETER vmAutologon
-Controls automatic Windows sign-in on the deployed virtual machine.
+Controls automatic Windows sign-in on the deployed virtual machine. Accepts a
+Boolean value as a string; defaults to true.
 
 .PARAMETER vmSize
-Specifies the Azure virtual machine SKU used to host LocalBox.
+Specifies the Azure virtual machine SKU used to host LocalBox. Defaults to Standard_E32s_v6.
 
 .PARAMETER enableAzureSpotPricing
-Controls whether the virtual machine uses Azure Spot pricing.
+Controls whether the virtual machine uses Azure Spot pricing. Accepts a Boolean
+value as a string; defaults to false. Spot VMs are subject to eviction and
+availability is not guaranteed.
 
 .PARAMETER governResourceTags
-Controls whether resource tagging governance is enabled.
+Controls whether resource tagging governance is enabled. Accepts a Boolean value
+as a string; defaults to true.
 
 .PARAMETER tags
-Specifies tags assigned to deployed Azure resources.
+Specifies tags assigned to deployed Azure resources. Defaults to Project=jumpstart_LocalBox.
 
 .PARAMETER BicepFileDir
-Specifies the directory containing main.bicep.
+Specifies an existing directory containing main.bicep. Creates or overwrites
+main.bicepparam in that directory, including the plain-text administrator password.
+
+.EXAMPLE
+New-JumpstartLocalBoxDeployment -Credential (Get-Credential) -BicepFileDir 'C:\Jumpstart\LocalBox'
+
+Deploys LocalBox using the supplied administrator credentials and Bicep directory.
+
+.INPUTS
+None. This function does not accept pipeline input.
 
 .OUTPUTS
-System.Boolean. Returns true for a successful deployment and false after a failure.
+System.Management.Automation.PSCustomObject
+System.Management.Automation.Job
+Returns Succeeded (Boolean), ResourceGroupName, and Location. ResourceGroupName
+is null on a non-Succeeded deployment. Failure cleanup also emits the removal job.
+
+.NOTES
+Uses the active Azure context. JIT access is requested for the caller's public IPv4
+address for three hours. Requires Windows RDP and clipboard support; credentials
+are stored locally and displayed by Add-RDPCredential. The Bicep directory must be
+writable. This function creates a new resource group and does not support WhatIf
+or Confirm; a non-success deployment result triggers asynchronous deletion of
+that group.
+
+.LINK
+New-JumpstartLocalBox
+
+.LINK
+Add-RDPCredential
 #>
-function New-JumpstartLocalBox {
+function New-JumpstartLocalBoxDeployment {
     [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'WindowsAdmin')]
     param
     (
@@ -634,7 +920,7 @@ param tags = $(($tags | ConvertTo-Json).Replace('"', "'") -replace '''(.*)'':', 
     Start-Process $ResourceGroupDeploymentURI 
     $ResourceGroupDeploymentURI | Set-ClipBoard
     $ResourceGroupDeployment = New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName -TemplateFile $TemplateFile -TemplateParameterFile $TemplateParameterFile
-	Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
     Pop-Location
     #endregion
     #endregion
@@ -653,7 +939,7 @@ param tags = $(($tags | ConvertTo-Json).Replace('"', "'") -replace '''(.*)'':', 
         $PublicIpId = $NIC.IpConfigurations[0].PublicIpAddress.Id
         $PublicIp = Get-AzPublicIpAddress -ResourceGroupName ($PublicIpId -split '/')[4] -Name ($PublicIpId -split '/')[-1]
         Do {
-            $RandomString = ((New-Guid).Guid -replace "\W").Substring(0, 8)
+            $RandomString = [Guid]::NewGuid().ToString('N').Substring(0, 8)
             $DomainNameLabel = $("{0}-{1}-{2}" -f $VMName, $Instance, $RandomString).ToLower()
             $FQDN = $("{0}.{1}.cloudapp.azure.com" -f $DomainNameLabel, $Location).ToLower()
         } While ($null -ne $(Resolve-DnsName $FQDN -ErrorAction Ignore))
@@ -725,16 +1011,201 @@ param tags = $(($tags | ConvertTo-Json).Replace('"', "'") -replace '''(.*)'':', 
 
 <#
 .SYNOPSIS
-Waits for the LocalBox Azure Arc nodes and cluster to become ready.
+Deploys and configures an Azure Arc Jumpstart LocalBox environment.
+
+.DESCRIPTION
+Clones or updates the Azure Arc Jumpstart repository and prompts for administrator
+credentials. Checks regional VM quota and retries deployment across candidate
+hosting and Azure Local instance regions until a deployment succeeds. Waits for
+the Arc-connected nodes and cluster, configures monitoring and the logical network,
+optionally builds images and VMs for Azure Virtual Desktop, and applies a
+CanNotDelete resource group lock. Enables Spot pricing and automatic cluster
+upgrades when calling the deployment helper.
+
+.PARAMETER Location
+Specifies candidate Azure hosting regions that support Log Analytics workspaces.
+When omitted, queries supported regions and tries them in sorted order.
+
+.PARAMETER azureLocalInstanceLocation
+Specifies candidate Azure Local instance regions. When omitted, tries all regions
+listed in this parameter's validation set.
+
+.PARAMETER vmSize
+Specifies the LocalBox host VM size. Defaults to Standard_E32s_v6.
+
+.PARAMETER SubscriptionId
+Specifies the subscription used for regional quota checks. Defaults to the current
+Azure context's subscription. Deployment uses the active Azure context.
+
+.PARAMETER GitDir
+Specifies the parent directory for the azure_arc repository clone. Defaults to
+C:\Source Control\GitHub\Cloned repositories. An existing clone is updated with git pull.
+
+.PARAMETER AVD
+Builds Azure Local images and VMs after the LocalBox deployment is ready, waiting
+for completion. Does not create an AVD host pool or register session hosts.
+
+.EXAMPLE
+New-JumpstartLocalBox -Location 'centralus' -azureLocalInstanceLocation 'southcentralus' -AVD
+
+Deploys LocalBox using the specified regions, then builds images and VMs.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Emits the monitoring configuration summary from Set-LocalClusterInsightSetup.
+Other uncaptured helper output can also appear; no deployment result is returned.
+
+.NOTES
+Call the script entry point for sign-in, provider registration, dependency checks,
+and transcript setup. Calling this function alone does not perform those steps.
+Region retries handle non-success deployment results, not every terminating error.
+Repeated runs create separate resource groups rather than reusing a previous lab.
+Explicit region lists are tried in caller-supplied order. The SubscriptionId
+parameter must match the active context to check quota for the deployment's
+subscription. Spot quota and capacity are not validated by the quota helper.
+
+.LINK
+New-JumpstartLocalBoxDeployment
+
+.LINK
+Set-LocalClusterInsightSetup
+#>
+function New-JumpstartLocalBox {
+    [CmdletBinding(PositionalBinding = $false)]
+    param
+    (
+        # Validate hosting regions against the Log Analytics provider's supported locations.
+        [ValidateScript({ ($_ -in $($OperationalInsightLocations = ((Get-AzResourceProvider -ProviderNamespace 'Microsoft.OperationalInsights').ResourceTypes | Where-Object -FilterScript { $_.ResourceTypeName -eq 'workspaces' }).Locations; (Get-AzLocation | Where-Object -FilterScript { $_.DisplayName -in $OperationalInsightLocations }).Location)) })]
+        [string[]] $Location,
+        [ValidateSet('australiaeast', 'southcentralus', 'eastus', 'westeurope', 'southeastasia', 'canadacentral', 'japaneast', 'centralindia')]
+        [string[]] $azureLocalInstanceLocation,
+        [ValidateSet('Standard_E32s_v5', 'Standard_E32s_v6')]
+        [string] $vmSize = 'Standard_E32s_v6',
+        [string] $SubscriptionId = (Get-AzContext).Subscription.Id,
+        # Parent directory for the upstream azure_arc clone.
+        [string] $GitDir = "C:\Source Control\GitHub\Cloned repositories",
+        [switch] $AVD
+    )
+
+    $BicepFileDir = Join-Path -Path $GitDir -ChildPath "azure_arc\azure_jumpstart_localbox\bicep"
+    if (-not(Test-Path -Path $BicepFileDir -PathType Container)) {
+        $null = New-Item -Path $GitDir -ItemType Directory -Force
+        Push-Location -Path $GitDir
+        git clone https://github.com/microsoft/azure_arc.git
+        Pop-Location
+    }
+    else {
+        Push-Location -Path $(Join-Path -Path $GitDir -ChildPath "azure_arc")
+        git pull 2>$null
+        Pop-Location
+    }
+
+    if ($null -ne $azureLocalInstanceLocation) {
+        $AzureLocalInstanceLocations = $AzureLocalInstanceLocation
+    }
+    else {
+        # Deployment source:
+        # https://jumpstart.azure.com/azure_jumpstart_localbox/deployment_az
+        $AzureLocalInstanceLocations = 'australiaeast', 'southcentralus', 'eastus', 'westeurope', 'southeastasia', 'canadacentral', 'japaneast', 'centralindia'
+    }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureLocalInstanceLocations:`r`n$($AzureLocalInstanceLocations | Out-String)"
+
+    if ($null -ne $Location) {
+        $LAWSupportedRegions = $Location
+    }
+    else {
+        # Map provider-supported display names to canonical Azure location identifiers.
+        $LAWSupportedDisplayNameRegions = ((Get-AzResourceProvider -ProviderNamespace Microsoft.OperationalInsights).ResourceTypes | Where-Object -FilterScript { $_.ResourceTypeName -eq 'workspaces' }).Locations
+        $LAWSupportedRegions = (Get-AzLocation | Where-Object { $_.Providers -contains "Microsoft.OperationalInsights" -and ($_.DisplayName -in $LAWSupportedDisplayNameRegions) }).Location | Sort-Object
+    }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$LAWSupportedRegions:`r`n$($LAWSupportedRegions | Out-String)"
+    <#
+    # Example deployment with explicit region parameters.
+    #Sample 1
+    $LAWSupportedRegions = "centralus"
+    $AzureLocalInstanceLocations = "southcentralus"
+
+    #Sample 2
+    $LAWSupportedRegions = @("centralindia")
+    $AzureLocalInstanceLocations = @("centralindia")
+    #>
+
+    $Credential = Get-Credential -Message "Enter the required credentials" -UserName $env:USERNAME
+    # Try Log Analytics-compatible regions with a positive quota-based estimate.
+    foreach ($CurrentLAWSupportedRegion in $LAWSupportedRegions) {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentLAWSupportedRegion: $CurrentLAWSupportedRegion"
+        # This quota estimate does not check physical capacity or SKU restrictions.
+        $AvailableComputeResourceSku = Get-AzAvailableComputeResourceSku -Location $CurrentLAWSupportedRegion -ComputeResourceSku $VMSize -SubscriptionId $SubscriptionId
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AvailableComputeResourceSku:`r`n$($AvailableComputeResourceSku | Out-String)"
+        if ($AvailableComputeResourceSku.Available -gt 0) {
+            # Retry the deployment across supported Azure Local instance regions until one succeeds.
+            foreach ($CurrentAzureLocalInstanceLocation in $AzureLocalInstanceLocations) {
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureLocalInstanceLocation: $CurrentAzureLocalInstanceLocation"
+                # Use Spot pricing for the lab; the host remains subject to eviction.
+                $Result = New-JumpstartLocalBoxDeployment -Credential $Credential -azureLocalInstanceLocation $CurrentAzureLocalInstanceLocation -Location $CurrentLAWSupportedRegion -BicepFileDir $BicepFileDir -enableAzureSpotPricing $true -autoUpgradeClusterResource $true -vmSize $VMSize
+                if ($Result.Succeeded) {
+                    Write-Host -Object "The Jumpstart LocalBox Deployment Succeeded !!!" -ForegroundColor Green
+                    break
+                }
+                else {
+                    Write-Host -Object "The Jumpstart LocalBox Deployment Failed !!!. We will automatically try other locations ..." -ForegroundColor Red
+                }
+            }
+        
+            #$Result = Get-AzResourceGroup -ResourceGroupName "rg-az-local-inc-*" | Out-GridView -OutputMode Single | Select-Object -Property ResourceGroupName, Location, @{Name="Succeeded"; Expression = {$true}}
+
+            if ($Result.Succeeded) {
+                Start-Sleep -Seconds 300
+                $ScriptString = "Get-ChildItem -Path 'C:\LocalBox\Logs' -Filter *.log -File"
+                $AzVMRunCommand = Invoke-AzVMRunCommand  -CommandId 'RunPowerShellScript' -ResourceGroupName $Result.ResourceGroupName -VMName LocalBox-Client -ScriptString $ScriptString
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzVMRunCommand:`r`n$($AzVMRunCommand | Out-String)" #-Verbose
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $Result.ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
+
+                # Complete the cloud deployment:
+                # https://jumpstart.azure.com/azure_jumpstart_localbox/cloud_deployment
+                Wait-AzConnectedMachine -ResourceGroupName $Result.ResourceGroupName
+            
+                # Configure the LocalBox environment:
+                # https://jumpstart.azure.com/azure_jumpstart_localbox/using_localbox
+                Set-LocalClusterInsightSetup -ResourceGroupName $Result.ResourceGroupName
+
+                $LogicalNetwork = New-VMLogicalNetwork -ResourceGroupName $Result.ResourceGroupName
+
+                #region AVD
+                if ($AVD) {
+                    New-AzLocalAVD -ResourceGroupName $Result.ResourceGroupName -LogicalNetwork $LogicalNetwork -Credential $Credential -AsAJob
+                }
+                #endregion
+
+                #region Protect the resource group from accidental deletion
+                $null = New-AzResourceLock -LockName CanNotDelete -LockLevel CanNotDelete -ResourceGroupName $Result.ResourceGroupName -Force
+                #endregion
+                break
+            }
+            else {
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Removing: $($Result.ResourceGroupName) ResourceGroup (As Job)..."
+                $null = Remove-AzResourceGroup -ResourceGroupName $Result.ResourceGroupName -AsJob -Force
+            }
+        }
+        else {
+            Write-Warning -Message "No available Quota for '$VMSize' in the '$LAWSupportedRegion' Azure location. We will automatically try other locations ..."
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+Polls LocalBox Azure Arc machines and waits for cluster connectivity.
 
 .DESCRIPTION
 Validates the resource group and checks reachability of the VHDX URLs extracted
-from the upstream LocalBox cluster script. It then checks every five minutes for
-the AzLHOST1 and AzLHOST2 Azure Arc machines and for the localboxcluster resource
-to report Succeeded provisioning and Connected connectivity. During polling, it
-reads the deployment log on LocalBox-Client through Azure VM Run Command. There is
-no timeout; the function continues waiting until the expected resources are ready
-or a command fails.
+from the upstream LocalBox cluster script. Polls Azure Arc machines every five
+minutes, then polls localboxcluster until its provisioning state is Succeeded and
+its connectivity status is Connected. During polling, reads the deployment log
+on LocalBox-Client through Azure VM Run Command. Neither loop has a timeout.
 
 .PARAMETER ResourceGroupName
 Specifies the resource group containing the LocalBox deployment.
@@ -742,11 +1213,19 @@ Specifies the resource group containing the LocalBox deployment.
 .EXAMPLE
 Wait-AzConnectedMachine -ResourceGroupName 'rg-localbox-001' -Verbose
 
-Checks VHDX URL reachability and waits for the two Azure Arc nodes and the Azure
-Local cluster, writing progress details to the verbose stream.
+Checks VHDX URL reachability and polls the machines and cluster, writing progress
+details to the verbose stream.
+
+.INPUTS
+None. This function does not accept pipeline input.
 
 .OUTPUTS
 None.
+
+.NOTES
+The machine loop compares the expected node-name strings with machine objects
+and exits when Compare-Object returns differences. It does not validate node
+provisioning or connectivity states; only the cluster loop checks those states.
 #>
 function Wait-AzConnectedMachine {
     [CmdletBinding(PositionalBinding = $false)]
@@ -789,14 +1268,14 @@ function Wait-AzConnectedMachine {
         $ScriptString = "Get-Content -Path 'C:\LocalBox\Logs\New-LocalBoxCluster.log' | Select-String -Pattern 'Step\s+(\d+)/(\d+)'"
         $AzVMRunCommand = Invoke-AzVMRunCommand  -CommandId 'RunPowerShellScript' -ResourceGroupName $ResourceGroupName -VMName LocalBox-Client -ScriptString $ScriptString
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Steps:`r`n$($AzVMRunCommand.Value.Message | Out-String)"
-		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
 
         $Seconds = 300
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping $Seconds seconds ..."
         Start-Sleep -Seconds $Seconds
         $AzureArcMachines = Get-AzConnectedMachine -ResourceGroupName $ResourceGroupName
-        # Compare the expected node names with the connected machines returned by Azure.
-        # Compare-Object returns no difference only when both expected names are present and no extras remain.
+        # This comparison uses machine objects, not their Name properties.
+        # The loop below continues while there are no differences.
         if ($AzureArcMachines) {
             $Compare = Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $AzureArcMachines
         }
@@ -828,7 +1307,7 @@ function Wait-AzConnectedMachine {
         $ScriptString = "Get-Content -Path 'C:\LocalBox\Logs\New-LocalBoxCluster.log' | Select-String -Pattern 'Step\s+(\d+)/(\d+)'"
         $AzVMRunCommand = Invoke-AzVMRunCommand  -CommandId 'RunPowerShellScript' -ResourceGroupName $ResourceGroupName -VMName LocalBox-Client -ScriptString $ScriptString
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Steps:`r`n$($AzVMRunCommand.Value.Message | Out-String)"
-		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
 
         $Seconds = 300
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping $Seconds seconds ..."
@@ -870,8 +1349,7 @@ function warns and continues with the existing rule.
 Specifies the resource group containing the cluster, nodes, and workspace.
 
 .PARAMETER ClusterName
-Documents the cluster name, which defaults to localboxcluster. The function
-currently uses that fixed name internally and does not honor a different value.
+Specifies the Azure Local cluster to monitor. Defaults to localboxcluster.
 
 .PARAMETER LogAnalyticsWorkSpaceName
 Documents the Log Analytics workspace name, which defaults to LocalBox-Workspace.
@@ -888,10 +1366,22 @@ Set-LocalClusterInsightSetup -ResourceGroupName 'rg-localbox-001'
 Sets up monitoring for the default LocalBox cluster, workspace, and two Azure Arc
 nodes, then returns the resource IDs and node names.
 
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
 System.Management.Automation.PSCustomObject
 Returns Cluster, LogAnalyticsWorkSpace, DataCollectionEndpoint,
 DataCollectionRule, and Nodes properties describing the monitoring configuration.
+
+.NOTES
+Only the selected cluster nodes receive data collection rule associations; other
+Arc-enabled VMs in the resource group are excluded. Existing agent extensions
+are reused without reconciling their settings. Missing nodes, failed extension
+jobs, or missing final rule associations cause terminating errors.
+
+.LINK
+https://jumpstart.azure.com/azure_jumpstart_localbox/using_localbox
 #>
 function Set-LocalClusterInsightSetup {
     [CmdletBinding(PositionalBinding = $false)]
@@ -924,7 +1414,7 @@ function Set-LocalClusterInsightSetup {
 
     #region Variables
     $SubscriptionId = (Get-AzContext).Subscription.Id
-    $ClusterName = "localboxcluster"
+    # Monitoring targets the fixed LocalBox workspace even when a different name is supplied.
     $LogAnalyticsWorkSpaceName = "LocalBox-Workspace"
     $Location = $ResourceGroup.Location
     $ResourceGroupNamePrefix = $ResourceTypeShortNameHT["Resources/resourcegroups"].ShortName
@@ -990,7 +1480,7 @@ function Set-LocalClusterInsightSetup {
     #endregion
 
     #region Azure Local nodes (Azure Arc machines)
-    # Only the Azure Local nodes are targeted: the Resource Group can also contain Azure Local VMs (also Microsoft.HybridCompute/machines).
+    # Both nodes and guest VMs are HybridCompute machines; exclude guests from cluster monitoring.
     $AzureArcMachines = @(Get-AzConnectedMachine -ResourceGroupName $ResourceGroup.ResourceGroupName | Where-Object -FilterScript { $_.Name -in $NodeName })
     $MissingNodes = @($NodeName | Where-Object -FilterScript { $_ -notin $AzureArcMachines.Name })
     if ($MissingNodes.Count -gt 0) {
@@ -1196,12 +1686,88 @@ function Set-LocalClusterInsightSetup {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
 }
 
+<#
+.SYNOPSIS
+Builds Azure Local images and virtual machines for Azure Virtual Desktop.
+
+.DESCRIPTION
+Builds Marketplace images and the latest version of each Azure Compute Gallery
+image definition. With AsAJob, starts the image imports asynchronously, waits for
+them, then revokes access to and removes managed disks tagged ToBeCleaned in the
+resource group. Without AsAJob, each image helper waits for its own imports.
+
+Opens the cluster image status page in the Azure portal and creates VMs from all
+successfully provisioned images found in the resource group, including existing
+images. VM creation always uses jobs and waits for their results. Does not create
+an AVD host pool, join VMs to a domain, or register them as session hosts.
+
+.PARAMETER ResourceGroupName
+Specifies the resource group containing the LocalBox cluster and image resources.
+
+.PARAMETER Credential
+Specifies the local administrator credentials for the new VMs.
+
+.PARAMETER LogicalNetwork
+Specifies the Azure Local logical network used by the VM network interfaces.
+
+.PARAMETER ClusterName
+Specifies the cluster name used in the Azure portal status URL. Defaults to
+localboxcluster. Image helpers are called without this parameter and use their
+default cluster selection.
+
+.PARAMETER SubscriptionId
+Specifies the subscription ID used in the Azure portal status URL. Defaults to
+the current Azure context's subscription; does not switch the deployment context.
+
+.PARAMETER AsAJob
+Requests background jobs from the image-building functions. This function still
+waits for image and VM jobs before completing.
+
+.EXAMPLE
+New-AzLocalAVD -ResourceGroupName 'rg-localbox' -Credential (Get-Credential) -LogicalNetwork $LogicalNetwork -AsAJob
+
+Imports images asynchronously, waits for imports, cleans up tagged managed disks,
+and creates VMs on the supplied logical network.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
+.OUTPUTS
+None.
+Stores VM job results internally without returning them.
+
+.NOTES
+With AsAJob, cleanup targets every managed disk tagged ToBeCleaned in the resource
+group, not only disks created by this invocation. Reserve that tag for temporary
+image-export disks. The switch does not make this orchestration return immediately.
+Image failures are reported with Write-Error; unless the caller selects
+ErrorAction Stop, the function can continue creating VMs from successful images.
+
+.LINK
+New-AzLocalAVDVMImage
+
+.LINK
+New-AzureLocalVMImageFromAzureComputeGalleryImage
+
+.LINK
+New-AzLocalAVDVM
+#>
 function New-AzLocalAVD {
     [CmdletBinding(PositionalBinding = $false)]
     param (
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
         [string] $ResourceGroupName,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [PSCredential] $Credential,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [Microsoft.Azure.PowerShell.Cmdlets.StackHCIVM.Models.LogicalNetworks] $LogicalNetwork,
+        [Parameter(Mandatory = $false)]
+        [ValidateNotNullOrEmpty()]
+        [string] $ClusterName = "localboxcluster",
+        [string] $SubscriptionId = (Get-AzContext).Subscription.Id,
         [switch] $AsAJob
     )
 
@@ -1209,26 +1775,31 @@ function New-AzLocalAVD {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ResourceGroupName: $ResourceGroupName"
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AsAJob: $AsAJob"
     Write-Host -Object "The image and VM builds can take some hours ..." -ForegroundColor Yellow
-    #region AVD MarketPlace + ACG Images
-    #Building Windows 11 AVD images (with and without M365)
-    $Jobs = New-AzLocalAVDVMImage -ResourceGroupName $ResourceGroupName -AsAJob:$AsAJob.IsPresent
-    #Building one image per Azure Compute Image Version
-    $Jobs += New-AzureLocalVMImageFromAzureComputeGalleryImage -ResourceGroupName $ResourceGroupName -All -AsAJob:$AsAJob.IsPresent
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Jobs:`r`n$($Jobs | Out-String)"
-    $ClusterName = "localboxcluster"
+    #region Marketplace and Azure Compute Gallery images
+    # Import Windows 11 multi-session images with and without Microsoft 365 Apps.
     $ImageStatusURI = "https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/microsoft.azurestackhci/clusters/{3}/vmimages" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $ResourceGroupName, $ClusterName
     Start-Process $ImageStatusURI 
 
-    $Images = $Jobs | Receive-Job -Wait -AutoRemoveJob
+    $Jobs = New-AzLocalAVDVMImage -ResourceGroupName $ResourceGroupName -AsAJob:$AsAJob.IsPresent
+    # Import the latest version of each gallery image definition.
+    $Jobs += New-AzureLocalVMImageFromAzureComputeGalleryImage -ResourceGroupName $ResourceGroupName -All -AsAJob:$AsAJob.IsPresent
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Jobs:`r`n$($Jobs | Out-String)"
 
-    #region Disk cleanup
-    $DiskToRemove = Get-AzResource -ResourceGroupName $ResourceGroupName -ResourceType Microsoft.Compute/disks -Tag @{"ToBeCleaned" = $true } | Get-AzDisk
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$DiskToRemove:`r`n$($DiskToRemove | Out-String)"
-    $RevokedDiskAccess = $DiskToRemove | Revoke-AzDiskAccess -AsJob | Receive-Job -Wait -AutoRemoveJob
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RevokedDiskAccess:`r`n$($RevokedDiskAccess | Out-String)"
-    $RemovedDisk = $DiskToRemove | Remove-AzDisk -AsJob -Force | Receive-Job -Wait -AutoRemoveJob
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RemovedDisk:`r`n$($RemovedDisk | Out-String)"
-    #endregion
+    if ($AsAJob.IsPresent) {
+        $Images = $Jobs | Receive-Job -Wait -AutoRemoveJob
+
+        #region Disk cleanup
+        $DiskToRemove = Get-AzResource -ResourceGroupName $ResourceGroupName -ResourceType Microsoft.Compute/disks -Tag @{"ToBeCleaned" = $true } | Get-AzDisk
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$DiskToRemove:`r`n$($DiskToRemove | Out-String)"
+        $RevokedDiskAccess = $DiskToRemove | Revoke-AzDiskAccess -AsJob | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RevokedDiskAccess:`r`n$($RevokedDiskAccess | Out-String)"
+        $RemovedDisk = $DiskToRemove | Remove-AzDisk -AsJob -Force | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RemovedDisk:`r`n$($RemovedDisk | Out-String)"
+        #endregion
+    }
+    else {
+        $Images = $Jobs
+    }
 
     if ($Images.ProvisioningState -contains "Failed") {
         $Parameters = @{
@@ -1248,14 +1819,13 @@ function New-AzLocalAVD {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$SuccessfulImages:`r`n$($SuccessfulImages | Out-String)"
     #endregion 
 
-    #region VMs/AVD Session Hosts
+    #region Azure Local VMs for subsequent AVD configuration
     $ExportedFunctions = [scriptblock]::Create(@"
         Import-Module -Name Az.StackHCIVM
         Function New-AzLocalAVDVM { ${Function:New-AzLocalAVDVM} }
 "@)
     $Jobs = foreach ($Image in $SuccessfulImages) {
         Start-Job -ScriptBlock { $null = Update-AzConfig -DisplayBreakingChangeWarning $false -Scope Process; New-AzLocalAVDVM -Credential $using:Credential -Image $using:Image -LogicalNetwork $using:LogicalNetwork } -InitializationScript $ExportedFunctions
-        #New-AzLocalAVDVM -Credential $Credential -Image $Image -LogicalNetwork $LogicalNetwork
     }
     $VMs = $Jobs | Receive-Job -Wait -AutoRemoveJob
     #endregion
@@ -1264,15 +1834,261 @@ function New-AzLocalAVD {
 
 <#
 .SYNOPSIS
+Lists Marketplace image versions available to Azure Local clusters.
+
+.DESCRIPTION
+Queries Microsoft.EdgeMarketplace offers through the Azure Resource Manager batch
+API using the current Azure context. Lists all image versions or filters by URN.
+Resolves latest to the newest listed version and warns before substituting the
+newest version when a requested version is unavailable. Latest-version selection
+sorts by Name in descending order, not by a parsed version number. Unfiltered
+results retain the service's listing order. Pipeline clusters outside the active
+subscription are skipped with a warning.
+
+.PARAMETER ResourceGroupName
+Specifies the resource group containing the cluster in the current subscription.
+
+.PARAMETER ClusterName
+Specifies the cluster name when using ResourceGroupName. Defaults to localboxcluster.
+
+.PARAMETER Cluster
+Specifies one or more Azure Stack HCI cluster objects, including objects received through the pipeline.
+
+.PARAMETER URN
+Filters images by one or more publisher:offer:sku:version identifiers. Use latest
+for the first available version by Name in descending order.
+
+.PARAMETER AsObject
+Returns objects containing ClusterId, PublisherName, Offer, Sku, and Version instead of URN strings.
+
+.EXAMPLE
+Get-MicrosoftEdgeMarketPlaceImage -ResourceGroupName 'rg-localbox'
+
+Lists all available image URNs for the default cluster.
+
+.EXAMPLE
+Get-AzStackHCICluster -ResourceGroupName 'rg-localbox' | Get-MicrosoftEdgeMarketPlaceImage -AsObject
+
+Lists available image versions as objects for clusters received through the pipeline.
+
+.EXAMPLE
+Get-MicrosoftEdgeMarketPlaceImage -ResourceGroupName 'rg-localbox' -URN 'MicrosoftWindowsDesktop:windows-11:win11-25h2-avd:latest' -AsObject
+
+Resolves the latest listed Windows 11 25H2 multi-session image to structured
+publisher, offer, SKU, version, and cluster properties.
+
+.INPUTS
+Microsoft.Azure.PowerShell.Cmdlets.StackHCI.Models.Cluster
+Accepts cluster objects through the Cluster parameter. Does not bind cluster
+properties individually from the pipeline.
+
+.OUTPUTS
+System.String
+System.Management.Automation.PSCustomObject
+System.Boolean
+Returns URN strings by default or image objects with AsObject. Returns false when a handled web request fails.
+
+.NOTES
+An unknown publisher, offer, or SKU produces no matching image. Version fallback
+applies only when the requested offer and SKU have available versions. Returned
+versions reflect the Marketplace listing, not images already imported locally.
+Requires a signed-in Azure context and access to the cluster's EdgeMarketplace
+offers. Uses the preview offers API version 2023-08-01-preview.
+
+.LINK
+New-AzLocalAVDVMImage
+#>
+function Get-MicrosoftEdgeMarketPlaceImage {
+    [CmdletBinding(PositionalBinding = $false)]
+    Param(
+        [Parameter(Mandatory = $true, ParameterSetName = 'ResourceGroupName')]
+        [ValidateNotNullOrEmpty()]
+        [string]$ResourceGroupName,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ResourceGroupName')]
+        [ValidateNotNullOrEmpty()]
+        [string] $ClusterName = "localboxcluster",
+
+        [Parameter(Mandatory = $true, ParameterSetName = 'Cluster', ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $false)]
+        [ValidateNotNullOrEmpty()]
+        [Microsoft.Azure.PowerShell.Cmdlets.StackHCI.Models.Cluster[]] $Cluster,
+
+        [Parameter(Mandatory = $false)]
+        [ValidateNotNullOrEmpty()]
+        [ValidatePattern("^.+:.+:.+:.+$")]
+        [string[]] $URN,
+
+        [switch] $AsObject
+    )
+
+    begin {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ResourceGroupName: $ResourceGroupName"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ClusterName: $ClusterName"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$URN:`r`n$($URN | Out-String)"
+        #region Azure Context
+        # Cluster requests are restricted to the active context's subscription.
+        $azContext = Get-AzContext
+        $SubcriptionID = $azContext.Subscription.Id
+        $azProfile = [Microsoft.Azure.Commands.Common.Authentication.Abstractions.AzureRmProfileProvider]::Instance.Profile
+        $profileClient = New-Object -TypeName Microsoft.Azure.Commands.ResourceManager.Common.RMProfileClient -ArgumentList ($azProfile)
+        $token = $profileClient.AcquireAccessToken($azContext.Subscription.TenantId)
+        #endregion
+        $MicrosoftEdgeMarketPlaceImage = @()
+    }
+
+    process {
+        if ($Cluster) {
+            $ClusterId = foreach ($CurrentCluster in $Cluster) {
+                $CurrentClusterId = $($CurrentCluster.Id)
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentClusterId: $CurrentClusterId"
+                $ClusterSubcriptionID = ([regex]::Match($CurrentClusterId, "\w{8}-\w{4}-\w{4}-\w{4}-\w{12}")).Value
+                if ($ClusterSubcriptionID -ne $SubcriptionID) {
+                    Write-Warning -Message "'$CurrentClusterId' is not in the '$SubcriptionID' Subcription. Skipping it ..."
+                }
+                else {
+                    $CurrentClusterId
+                }
+            }
+        }
+        else {
+            $ClusterId = @("/subscriptions/$SubcriptionID/resourcegroups/$ResourceGroupName/providers/microsoft.azurestackhci/clusters/$ClusterName")
+        }
+
+        #region Azure API request
+        foreach ($CurrentClusterId in $ClusterId) {
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentClusterId: $CurrentClusterId"
+            $URL = "https://management.azure.com$($CurrentClusterId)/providers/Microsoft.EdgeMarketplace/offers?api-version=2023-08-01-preview"        
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$URL: $URL"
+
+            $Body = [ordered]@{ 
+                "requests" = @(
+                    [ordered]@{
+                        "httpMethod"           = "GET"
+                        "name"                 = $([Guid]::NewGuid().Guid)
+                        "requestHeaderDetails" = @{
+                            "commandName" = "Microsoft_AzureStackHCI_PortalExtension.GetMarketPlaceOffers"
+                        }
+                        "url"                  = $URL
+                    }
+                )
+            }
+
+            $URI = "https://management.azure.com/batch?api-version=2020-06-01"
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$URI: $URI"
+            try {
+                # Wrap the cluster offer request in the portal-compatible ARM batch payload.
+                $Payload = $($Body | ConvertTo-Json -Depth 100)
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Payload:`r`n$($Payload | Out-String)"
+                $Response = Invoke-AzRestMethod -Method POST -Payload $Payload -Uri $URI -ErrorVariable ResponseError
+            }
+            catch [System.Net.WebException] {   
+                # Read the HTTP error body; value__ exposes the numeric enum status.
+                Write-Warning -Message "StatusCode: $($_.Exception.Response.StatusCode.value__ )"
+                Write-Warning -Message "StatusDescription: $($_.Exception.Response.StatusDescription)"
+                $respStream = $_.Exception.Response.GetResponseStream()
+                $reader = New-Object System.IO.StreamReader($respStream)
+                $Response = $reader.ReadToEnd() | ConvertFrom-Json
+                if (-not([string]::IsNullOrEmpty($Response.message))) {
+                    Write-Warning -Message $Response.message
+                }
+                return $false
+            }
+            finally {
+            }
+            #endregion
+
+            #region Resolve requested URNs or enumerate available image versions
+            if ($null -ne $URN) {
+                $MicrosoftEdgeMarketPlaceImage += foreach ($CurrentURN in $URN) {
+                    $PublisherName, $Offer, $Sku, $Version = $CurrentURN -split ":"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$PublisherName: $PublisherName"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Offer: $Offer"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Sku: $Sku"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Version: $Version"
+
+                    $MicrosoftEdgeMarketPlaceOffer = ($Response.Content | ConvertFrom-Json).responses.content.value | Where-Object -FilterScript { $_.name -eq $("{0}:{1}" -f $PublisherName, $Offer) }
+                    $MicrosoftEdgeMarketPlaceSku = $MicrosoftEdgeMarketPlaceOffer.properties.marketplaceSkus | Where-Object -FilterScript { $_.marketplaceSkuId -eq $Sku }
+                    $MicrosoftEdgeMarketPlaceSkuVersions = $MicrosoftEdgeMarketPlaceSku.marketplaceSkuVersions
+                    $MicrosoftEdgeMarketPlaceSkuLatestVersion = ($MicrosoftEdgeMarketPlaceSkuVersions | Sort-Object -Property Name -Descending | Select-Object -First 1).Name
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceOffer: $MicrosoftEdgeMarketPlaceOffer"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceSku: $MicrosoftEdgeMarketPlaceSku"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceSkuVersions:`r`n$($MicrosoftEdgeMarketPlaceSkuVersions | Out-String)"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceSkuLatestVersion: $MicrosoftEdgeMarketPlaceSkuLatestVersion"
+
+                    if ($version -eq "latest") {
+                        $Version = $MicrosoftEdgeMarketPlaceSkuLatestVersion
+                        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Version: $Version"
+                    }
+                    else {
+                        if ($Version -notin $MicrosoftEdgeMarketPlaceSkuVersions.Name) {
+                            Write-Warning -Message "Specified '$Version' Version is not part of the available versions : '$($MicrosoftEdgeMarketPlaceSkuVersions.Name -join ',')'. We take the latest one : 'MicrosoftEdgeMarketPlaceSkuLatestVersion'"
+                            $Version = ($MicrosoftEdgeMarketPlaceSkuVersions | Sort-Object -Property Name -Descending | Select-Object -First 1).Name
+                            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Version: $Version"
+                        }
+                    }
+                    if (-not([string]::IsNullOrEmpty($MicrosoftEdgeMarketPlaceOffer.Name)) -and -not([string]::IsNullOrEmpty($MicrosoftEdgeMarketPlaceSku.marketplaceSkuId)) -and -not([string]::IsNullOrEmpty($Version))) {
+                        if ($AsObject) {
+                            $PublisherName, $Offer = $MicrosoftEdgeMarketPlaceOffer.Name -split ":"
+                            $CurrentMicrosoftEdgeMarketPlaceImage = [PScustomObject]@{ClusterId = $CurrentClusterId; PublisherName = $PublisherName; Offer = $Offer; Sku = $MicrosoftEdgeMarketPlaceSku.marketplaceSkuId; Version = $Version }
+                            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentMicrosoftEdgeMarketPlaceImage: $($CurrentMicrosoftEdgeMarketPlaceImage | Out-String)"
+                            $CurrentMicrosoftEdgeMarketPlaceImage
+                        }
+                        else {
+                            $CurrentMicrosoftEdgeMarketPlaceImage = "{0}:{1}:{2}" -f $MicrosoftEdgeMarketPlaceOffer.Name, $MicrosoftEdgeMarketPlaceSku.marketplaceSkuId, $Version
+                            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentMicrosoftEdgeMarketPlaceImage: $CurrentMicrosoftEdgeMarketPlaceImage"
+                            $CurrentMicrosoftEdgeMarketPlaceImage
+                        }
+
+                    }
+                }
+            }
+            else {
+                $MicrosoftEdgeMarketPlaceOffers = ($Response.Content | ConvertFrom-Json).responses.content.value
+                $MicrosoftEdgeMarketPlaceImage += foreach ($MicrosoftEdgeMarketPlaceOffer in $MicrosoftEdgeMarketPlaceOffers) {
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceOffer: $MicrosoftEdgeMarketPlaceOffer"
+                    $MicrosoftEdgeMarketPlaceSkus = $MicrosoftEdgeMarketPlaceOffer.properties.marketplaceSkus
+                    foreach ($MicrosoftEdgeMarketPlaceSku in $MicrosoftEdgeMarketPlaceSkus) {
+                        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceSku: $MicrosoftEdgeMarketPlaceSku"
+                        $MicrosoftEdgeMarketPlaceSkuVersions = $MicrosoftEdgeMarketPlaceSku.marketplaceSkuVersions.Name
+                        foreach ($MicrosoftEdgeMarketPlaceSkuVersion in $MicrosoftEdgeMarketPlaceSkuVersions) {
+                            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceSkuVersion: $MicrosoftEdgeMarketPlaceSkuVersion"
+                            if ($AsObject) {
+                                $PublisherName, $Offer = $MicrosoftEdgeMarketPlaceOffer.Name -split ":"
+                                $CurrentMicrosoftEdgeMarketPlaceImage = [PScustomObject]@{ClusterId = $CurrentClusterId; PublisherName = $PublisherName; Offer = $Offer; Sku = $MicrosoftEdgeMarketPlaceSku.marketplaceSkuId; Version = $MicrosoftEdgeMarketPlaceSkuVersion }
+                                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentMicrosoftEdgeMarketPlaceImage: $($CurrentMicrosoftEdgeMarketPlaceImage | Out-String)"
+                                $CurrentMicrosoftEdgeMarketPlaceImage
+                            }
+                            else {
+                                $CurrentMicrosoftEdgeMarketPlaceImage = "{0}:{1}:{2}" -f $MicrosoftEdgeMarketPlaceOffer.Name, $MicrosoftEdgeMarketPlaceSku.marketplaceSkuId, $MicrosoftEdgeMarketPlaceSkuVersion
+                                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentMicrosoftEdgeMarketPlaceImage: $CurrentMicrosoftEdgeMarketPlaceImage"
+                                $CurrentMicrosoftEdgeMarketPlaceImage
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #endregion
+    }
+
+    end {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MicrosoftEdgeMarketPlaceImage:`r`n$($MicrosoftEdgeMarketPlaceImage | Out-String)"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+        $MicrosoftEdgeMarketPlaceImage
+    }
+}
+
+<#
+.SYNOPSIS
 Imports Azure Marketplace Windows images into Azure Local.
 
 .DESCRIPTION
 Finds the custom location in the resource group and starts one background import
-job for each Marketplace URN. The function currently resolves every URN to the
-second entry in the descending version list, regardless of the version supplied,
-to avoid a known SAS token generation error. Without AsAJob, it waits for the
-imports and returns the successfully provisioned images found in the resource
-group.
+job for each resolved Marketplace URN. Uses Get-MicrosoftEdgeMarketPlaceImage to
+resolve latest or substitute the newest listed version when a requested version
+is unavailable. Without AsAJob, waits for imports and returns all successfully
+provisioned images found in the resource group, including existing images.
 
 .PARAMETER ResourceGroupName
 Specifies the resource group containing the Azure Local custom location and
@@ -1281,9 +2097,9 @@ receiving the imported images.
 .PARAMETER URN
 Specifies one or more Marketplace image identifiers in Publisher:Offer:Sku:Version
 format. Defaults to the Windows 11 25H2 Azure Virtual Desktop images with and
-without Microsoft 365 Apps. The function currently resolves each identifier to
-the second entry in the available versions sorted in descending order; the
-version component supplied here does not select the imported version.
+without Microsoft 365 Apps. The function resolves each identifier to
+an available version through Get-MicrosoftEdgeMarketPlaceImage; latest selects
+the first version by Name in descending order.
 
 .PARAMETER AsAJob
 Returns the image import jobs immediately instead of waiting for their results.
@@ -1301,9 +2117,25 @@ $Jobs | Receive-Job -Wait -AutoRemoveJob
 Starts both image imports asynchronously, then waits for and displays their job
 results.
 
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
-Azure Local image objects, or System.Management.Automation.Job objects when
-AsAJob is specified.
+Azure Local image objects
+System.Management.Automation.Job
+With AsAJob, returns one job per resolved URN. Otherwise, returns successfully
+provisioned Azure Local image objects from the resource group.
+
+.NOTES
+An explicit version is used when available; an unavailable version falls back
+with a warning. A missing publisher, offer, or SKU produces no import for that
+identifier. Image names include the resource group's trailing instance digits
+and a timestamp. Imports run concurrently in jobs even without AsAJob; that
+switch controls whether this function waits, not whether jobs are used.
+Reported image failures are nonterminating unless ErrorAction Stop is selected.
+
+.LINK
+Get-MicrosoftEdgeMarketPlaceImage
 #>
 function New-AzLocalAVDVMImage {
     [CmdletBinding(PositionalBinding = $false)]
@@ -1327,21 +2159,19 @@ function New-AzLocalAVDVMImage {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Location: $Location"
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Instance: $Instance"
 
-    $Jobs = foreach ($CurrentURN in $URN) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentURN: $CurrentURN"
-        $PublisherName, $Offer, $Sku, $Version = $CurrentURN -split ":"
+    # Resolve URNs to the publisher, offer, SKU, and version required by the import.
+    $MicrosoftEdgeMarketPlaceURNs = Get-MicrosoftEdgeMarketPlaceImage -ResourceGroupName $ResourceGroupName -URN $URN -AsObject
+
+    $Jobs = foreach ($CurrentMicrosoftEdgeMarketPlaceURN in $MicrosoftEdgeMarketPlaceURNs) {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentMicrosoftEdgeMarketPlaceURN: $CurrentMicrosoftEdgeMarketPlaceURN"
+        $PublisherName = $CurrentMicrosoftEdgeMarketPlaceURN.PublisherName
+        $Offer = $CurrentMicrosoftEdgeMarketPlaceURN.Offer
+        $Sku = $CurrentMicrosoftEdgeMarketPlaceURN.Sku
+        $Version = $CurrentMicrosoftEdgeMarketPlaceURN.Version
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$PublisherName: $PublisherName"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Offer: $Offer"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Sku: $Sku"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Version: $Version"
-        if ($version = "latest") {
-            # Resolve "latest" because New-AzStackHCIVMImage requires a concrete version.
-            $Versions = (Get-AzVMImage -Location  $Location -PublisherName $PublisherName -Offer $Offer -sku $Sku | Sort-Object -Property Version -Descending).Version
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Versions:`r`n$($Versions | Out-String)"
-            # Use the second newest version because the newest has triggered SAS token generation errors.
-            $Version = $Versions[1]
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Version: $Version"
-        }
         $ImageName = "{0}-{1}-{2}" -f $Sku, $Instance, $(Get-Date -Format 'yyyyMMddHHmmss')
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageName: $ImageName"
         $Parameters = @{
@@ -1420,9 +2250,24 @@ New-AzLocalAVDVM -Credential (Get-Credential) -Image $Image -LogicalNetwork $Log
 Creates a Standard_D2s_v5 Windows VM using the supplied image, credentials, and
 logical network, then returns the VM object.
 
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
 Returns the Azure Local virtual machine object created by
 New-AzStackHCIVMVirtualMachine.
+
+.NOTES
+Uses the logical network's resource group for both the NIC and VM. The image
+and logical network must be suitable for the same Azure Local environment.
+If the generated VM name is already in use, uses a timestamped fallback name.
+Merges an Image tag onto the parent Azure Arc machine to record the source image.
+
+.LINK
+New-VMLogicalNetwork
+
+.LINK
+New-AzLocalAVDVMImage
 #>
 function New-AzLocalAVDVM {
     [CmdletBinding(PositionalBinding = $false)]
@@ -1473,7 +2318,7 @@ function New-AzLocalAVDVM {
         ResourceGroupName = $LogicalNetwork.ResourceGroupName
         Location          = $LogicalNetwork.Location
         CustomLocationId  = $LogicalNetwork.ExtendedLocationName
-        #SubnetName        = $LogicalNetwork.Subnet.Name
+        # The cmdlet expects the logical network resource name for SubnetName.
         SubnetName        = $LogicalNetwork.Name
     }
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
@@ -1483,23 +2328,27 @@ function New-AzLocalAVDVM {
 
     #region Create the virtual machine
     $Parameters = @{
-        Name              = $VMName
-        ResourceGroupName = $LogicalNetwork.ResourceGroupName
-        Location          = $Image.Location
-        CustomLocationId  = $Image.ExtendedLocationName
-        ImageName         = $Image.Name
-        NicId             = $NIC.Id
-        VMSize            = "Standard_D2s_v5"
-        AdminUsername     = $Credential.UserName
-        AdminPassword     = $Credential.Password
-        OSType            = "Windows"
+        Name                   = $VMName
+        ResourceGroupName      = $LogicalNetwork.ResourceGroupName
+        Location               = $Image.Location
+        CustomLocationId       = $Image.ExtendedLocationName
+        ImageName              = $Image.Name
+        NicId                  = $NIC.Id
+        VMSize                 = "Standard_D2s_v5"
+        AdminUsername          = $Credential.UserName
+        AdminPassword          = $Credential.Password
+        OSType                 = "Windows"
+        ProvisionVMAgent       = $true
+        ProvisionVMConfigAgent = $true
     }
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
     $VM = New-AzStackHCIVMVirtualMachine @Parameters        
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VM:`r`n$($VM | Out-String)"
 
+    # Tag the parent Azure Arc machine, not its AzureStackHCI child resource.
+    $ResourceId = $VM.Id -replace "/providers/Microsoft.AzureStackHCI/.*"
     $Parameters = @{
-        ResourceId = $VM.Id
+        ResourceId = $ResourceId
         Tag        = @{ "Image" = $Image.Name }
         Operation  = "Merge"
     }
@@ -1532,8 +2381,16 @@ $LogicalNetwork = New-VMLogicalNetwork -ResourceGroupName 'rg-localbox-001'
 Runs the remote configuration script and stores the resulting logical network
 object in $LogicalNetwork.
 
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
 Returns the Azure Local logical network object named localbox-vm-lnet-vlan200.
+
+.NOTES
+Requires PowerShell 7, Azure CLI, and Configure-VMLogicalNetwork.ps1 inside
+LocalBox-Client. The final lookup verifies that the named network exists; it
+does not independently validate the guest script's exit code or network settings.
 #>
 function New-VMLogicalNetwork {
     [CmdletBinding(PositionalBinding = $false)]
@@ -1581,8 +2438,9 @@ prompts for versions to import; with All, the function selects the latest versio
 of each image definition. For each selection, it creates a temporary managed disk
 in the target resource group, grants read access through a time-limited SAS URL,
 and starts an Azure Local image import job. Without AsAJob, it starts cleanup jobs
-for the temporary disks, waits for the imports, and returns successfully
-provisioned images found in the resource group.
+for the temporary disks before waiting for the imports, then returns all
+successfully provisioned images found in the resource group, including existing
+images. Imports are configured as Windows images.
 
 .PARAMETER ResourceGroupName
 Specifies the target resource group for temporary managed disks and Azure Local
@@ -1602,8 +2460,8 @@ the interactive Out-GridView picker.
 
 .PARAMETER AsAJob
 Returns the import jobs without waiting. In this mode, the function does not start
-temporary-disk cleanup; remove the managed disks tagged ToBeCleaned after the
-imports complete.
+temporary-disk cleanup; revoke disk access and remove the managed disks tagged
+ToBeCleaned after the imports complete.
 
 .EXAMPLE
 New-AzureLocalVMImageFromAzureComputeGalleryImage -ResourceGroupName 'rg-localbox-001'
@@ -1617,9 +2475,42 @@ New-AzureLocalVMImageFromAzureComputeGalleryImage -ResourceGroupName 'rg-localbo
 Imports the latest version of each gallery image definition in the current
 subscription and waits for the imports to finish.
 
+.EXAMPLE
+$Jobs = New-AzureLocalVMImageFromAzureComputeGalleryImage -ResourceGroupName 'rg-localbox-001' -All -AsAJob
+$Images = $Jobs | Receive-Job -Wait -AutoRemoveJob
+
+Imports the latest gallery versions and collects the image job results before
+manual cleanup. After checking the results, revoke access to and remove the
+temporary export disks; receiving the jobs does not clean up those disks.
+
+.INPUTS
+None. This function does not accept pipeline input.
+
 .OUTPUTS
-Returns successfully provisioned Azure Local image objects when waiting for
-completion, or System.Management.Automation.Job objects when AsAJob is specified.
+Azure Local image objects
+System.Management.Automation.Job
+With AsAJob, returns one import job per selected gallery version. Otherwise,
+returns successfully provisioned Azure Local image objects from the resource
+group; cleanup jobs are not returned.
+
+.NOTES
+Interactive selection requires Out-GridView; use All to avoid that picker.
+Without AsAJob, disk deletion is requested before import jobs finish and cleanup
+jobs are not awaited. Use AsAJob and manage cleanup after successful imports when
+the source disks must remain available throughout provisioning.
+
+Temporary disks use the image definition name, so selecting multiple versions
+of one definition targets the same disk name. Choose one version per definition
+or use All. Verbose output includes the disk SAS response; protect diagnostic
+logs as sensitive.
+Image import failures are reported with nonterminating errors unless the caller
+selects ErrorAction Stop. This function does not support WhatIf or Confirm.
+
+.LINK
+https://learn.microsoft.com/azure/azure-local/manage/virtual-machine-image-azure-compute-gallery
+
+.LINK
+New-AzLocalAVD
 #>
 function New-AzureLocalVMImageFromAzureComputeGalleryImage {
     [CmdletBinding(PositionalBinding = $false)]
@@ -1630,7 +2521,7 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         [Parameter(Mandatory = $false)]
         [string] $ClusterName = "localboxcluster",
         [Parameter(Mandatory = $false)]
-        # Duration in seconds for SAS URL validity
+        # This bounds SAS validity, not the import job's runtime.
         [uint32] $SASExpiryDuration = 100000,
         [switch] $All,
         [switch] $AsAJob
@@ -1655,7 +2546,7 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageDefinition: $ImageDefinition"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageVersion: $ImageVersion"
 
-        #From https://learn.microsoft.com/en-us/azure/virtual-machines/managed-disk-from-image-version#powershell
+        # https://learn.microsoft.com/azure/virtual-machines/managed-disk-from-image-version#powershell
         $Parameters = @{
             GalleryImageDefinitionName = $ImageDefinition 
             GalleryName                = $GalleryName 
@@ -1666,7 +2557,7 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         $SourceImageVersion = Get-AzGalleryImageVersion @Parameters
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$SourceImageVersion:`r`n$($SourceImageVersion | Out-String)"
 
-        #Create a disk configuration.
+        # Export the selected gallery version through a temporary managed disk.
         $Parameters = @{
             Location              = $Resource.Location 
             CreateOption          = 'FromImage' 
@@ -1678,7 +2569,6 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         $DiskConfig = New-AzDiskConfig @Parameters
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$DiskConfig:`r`n$($DiskConfig | Out-String)"
         
-        #Create the disk.
         $Parameters = @{
             Disk              = $DiskConfig 
             ResourceGroupName = $ResourceGroupName 
@@ -1689,7 +2579,7 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Disk:`r`n$($Disk | Out-String)"
         $DiskToRemove += $Disk
 
-        #From https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-azure-compute-gallery#export-image-to-managed-disk
+        # https://learn.microsoft.com/azure/azure-local/manage/virtual-machine-image-azure-compute-gallery#export-image-to-managed-disk
         # Grant temporary read access so the Azure Local image import can read the managed disk.
         $Parameters = @{
             ResourceGroupName = $Disk.ResourceGroupName
@@ -1708,8 +2598,8 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
         $CustomLocation = Get-AzResource -ResourceType "Microsoft.ExtendedLocation/customLocations" -ResourceGroupName $ResourceGroupName
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CustomLocation: $CustomLocation"
 
-        #Create an Azure Local VM image
-        #From https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-azure-compute-gallery#create-an-azure-local-vm-image
+        # Import from the temporary disk's SAS URL into the cluster's custom location.
+        # https://learn.microsoft.com/azure/azure-local/manage/virtual-machine-image-azure-compute-gallery#create-an-azure-local-vm-image
         $Parameters = @{
             SubscriptionId    = $SubscriptionId
             ResourceGroupName = $ResourceGroupName
@@ -1718,7 +2608,6 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
             Name              = "acg-{0}-{1}" -f $ImageDefinition, $(Get-Date -Format 'yyyyMMddHHmmss')
             OSType            = "Windows"
             ImagePath         = ConvertTo-SecureString -String $SAS.AccessSAS -AsPlainText -Force
-            #Version           = $ImageVersion
         }
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
         Start-Job -ScriptBlock { $null = Update-AzConfig -DisplayBreakingChangeWarning $false -Scope Process; $Parameters = $Using:Parameters; New-AzStackHCIVMImage @Parameters }
@@ -1731,8 +2620,11 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
     }
     else {
         #region Disk cleanup
-        # Start disk deletion asynchronously to avoid ongoing storage charges after export.
-        $null = $DiskToRemove | Remove-AzDisk -AsJob
+        $RevokedDiskAccess = $DiskToRemove | Revoke-AzDiskAccess -AsJob | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RevokedDiskAccess:`r`n$($RevokedDiskAccess | Out-String)"
+        # Deletion is requested before imports are awaited; these cleanup jobs are not collected.
+        $RemovedDisk = $DiskToRemove | Remove-AzDisk -AsJob -Force | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RemovedDisk:`r`n$($RemovedDisk | Out-String)"
         #endregion
 
         $Images = $Jobs | Receive-Job -Wait -AutoRemoveJob
@@ -1791,7 +2683,7 @@ $AzResourceProviders = "Microsoft.Attestation", "Microsoft.AzureStackHCI", "Micr
 $Jobs = foreach ($AzResourceProvider in $AzResourceProviders) {
     Register-AzResourceProvider -ProviderNamespace $AzResourceProvider -AsJob
 }
-#Important: Wait until RegistrationState is set to Registered. 
+# Registration jobs can finish before every provider reports Registered.
 While (Get-AzResourceProvider -ProviderNamespace $AzResourceProviders | Where-Object -FilterScript { $_.RegistrationState -ne 'Registered' }) {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping 10 seconds ..."
     Start-Sleep -Seconds 10
@@ -1818,122 +2710,9 @@ else {
 #endregion
 #endregion
 
-<#
-$LAWSupportedRegions = ((Get-AzResourceProvider -ProviderNamespace Microsoft.OperationalInsights).ResourceTypes | Where-Object ResourceTypeName -eq 'workspaces' | Select-Object -ExpandProperty Locations | Sort-Object)
-$azureLocalInstanceLocations = "australiaeast", "southcentralus", "eastus", "westeurope", "southeastasia", "canadacentral", "japaneast", "centralindia"
-#>
-
-$SubscriptionId = (Get-AzContext).Subscription.Id
-
-$VMSize = "Standard_E32s_v6"
-#Customize with your own path
-$GitDir = "C:\Source Control\GitHub\Cloned repositories"
-$BicepFileDir = Join-Path -Path $GitDir -ChildPath "azure_arc\azure_jumpstart_localbox\bicep"
-if (-not(Test-Path -Path $BicepFileDir -PathType Container)) {
-    $null = New-Item -Path $GitDir -ItemType Directory -Force
-    Push-Location -Path $GitDir
-    git clone https://github.com/microsoft/azure_arc.git
-    Pop-Location
-}
-else {
-    Push-Location -Path $(Join-Path -Path $GitDir -ChildPath "azure_arc")
-    git pull
-    Pop-Location
-}
-
-if ($null -ne $azureLocalInstanceLocation) {
-    $AzureLocalInstanceLocations = $AzureLocalInstanceLocation
-}
-else {
-    # Deployment source:
-    # https://jumpstart.azure.com/azure_jumpstart_localbox/deployment_az
-    $AzureLocalInstanceLocations = 'australiaeast', 'southcentralus', 'eastus', 'westeurope', 'southeastasia', 'canadacentral', 'japaneast', 'centralindia'
-}
-Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureLocalInstanceLocations:`r`n$($AzureLocalInstanceLocations | Out-String)"
-
-if ($null -ne $Location) {
-    $LAWSupportedRegions = $Location
-}
-else {
-    # Query regions that support Log Analytics workspaces.
-    # Intersect provider-supported display names with canoNICal Azure location identifiers.
-    $LAWSupportedDisplayNameRegions = ((Get-AzResourceProvider -ProviderNamespace Microsoft.OperationalInsights).ResourceTypes | Where-Object -FilterScript { $_.ResourceTypeName -eq 'workspaces' }).Locations
-    $LAWSupportedRegions = (Get-AzLocation | Where-Object { $_.Providers -contains "Microsoft.OperationalInsights" -and ($_.DisplayName -in $LAWSupportedDisplayNameRegions) }).Location | Sort-Object
-}
-Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$LAWSupportedRegions:`r`n$($LAWSupportedRegions | Out-String)"
-<#
-# Example deployment with explicit region parameters.
-#Sample 1
-$LAWSupportedRegions = "centralus"
-$AzureLocalInstanceLocations = "southcentralus"
-
-#Sample 2
-$LAWSupportedRegions = @("centralindia")
-$AzureLocalInstanceLocations = @("centralindia")
-#>
-
-$Credential = Get-Credential -Message "Enter the required credentials" -UserName $env:USERNAME
-# Try each Log Analytics-compatible region that has enough capacity for the requested VM SKU.
-foreach ($CurrentLAWSupportedRegion in $LAWSupportedRegions) {
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentLAWSupportedRegion: $CurrentLAWSupportedRegion"
-    # Check whether the region has capacity for at least one VM of the requested SKU.
-    $AvailableComputeResourceSku = Get-AzAvailableComputeResourceSku -Location $CurrentLAWSupportedRegion -ComputeResourceSku $VMSize -SubscriptionId $SubscriptionId
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AvailableComputeResourceSku:`r`n$($AvailableComputeResourceSku | Out-String)"
-    if ($AvailableComputeResourceSku.Available -gt 0) {
-        # Retry the deployment across supported Azure Local instance regions until one succeeds.
-        foreach ($CurrentAzureLocalInstanceLocation in $AzureLocalInstanceLocations) {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureLocalInstanceLocation: $CurrentAzureLocalInstanceLocation"
-            #Enabling enableAzureSpotPricing for cost optimization
-            $Result = New-JumpstartLocalBox -Credential $Credential -azureLocalInstanceLocation $CurrentAzureLocalInstanceLocation -Location $CurrentLAWSupportedRegion -BicepFileDir $BicepFileDir -enableAzureSpotPricing $true -autoUpgradeClusterResource $true -vmSize $VMSize
-            if ($Result.Succeeded) {
-                Write-Host -Object "The Jumpstart LocalBox Deployment Succeeded !!!" -ForegroundColor Green
-                break
-            }
-            else {
-                Write-Host -Object "The Jumpstart LocalBox Deployment Failed !!!. We will automatically try other locations ..." -ForegroundColor Red
-            }
-        }
-        
-        #$Result = Get-AzResourceGroup -ResourceGroupName "rg-az-local-inc-*" | Out-GridView -OutputMode Single | Select-Object -Property ResourceGroupName, Location, @{Name="Succeeded"; Expression = {$true}}
-
-        if ($Result.Succeeded) {
-            Start-Sleep -Seconds 300
-            $ScriptString = "Get-ChildItem -Path 'C:\LocalBox\Logs' -Filter *.log -File"
-            $AzVMRunCommand = Invoke-AzVMRunCommand  -CommandId 'RunPowerShellScript' -ResourceGroupName $Result.ResourceGroupName -VMName LocalBox-Client -ScriptString $ScriptString
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzVMRunCommand:`r`n$($AzVMRunCommand | Out-String)" #-Verbose
-    		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] '$ResourceGroupName' ResourceGroup Deployment:`r`n$(Get-AzResourceGroupDeployment -ResourceGroupName $Result.ResourceGroupName | Select-Object  -Property DeploymentName, ProvisioningState | Out-String)"
-
-            # Complete the cloud deployment:
-            # https://jumpstart.azure.com/azure_jumpstart_localbox/cloud_deployment
-            Wait-AzConnectedMachine -ResourceGroupName $Result.ResourceGroupName
-            
-            # Configure the LocalBox environment:
-            # https://jumpstart.azure.com/azure_jumpstart_localbox/using_localbox
-            Set-LocalClusterInsightSetup -ResourceGroupName $Result.ResourceGroupName
-
-            $LogicalNetwork = New-VMLogicalNetwork -ResourceGroupName $Result.ResourceGroupName
-
-            #region AVD
-            if ($AVD) {
-                New-AzLocalAVD -ResourceGroupName $Result.ResourceGroupName -AsAJob
-            }
-            #endregion
-
-            #region Protect the resource group from accidental deletion
-            $null = New-AzResourceLock -LockName CanNotDelete -LockLevel CanNotDelete -ResourceGroupName $Result.ResourceGroupName -Force
-            #endregion
-            break
-        }
-        else {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Removing: $($Result.ResourceGroupName) ResourceGroup (As Job)..."
-            $null = Remove-AzResourceGroup -ResourceGroupName $Result.ResourceGroupName -AsJob -Force
-        }
-    }
-    else {
-        Write-Warning -Message "No available Quota for '$VMSize' in the '$LAWSupportedRegion' Azure location. We will automatically try other locations ..."
-    }
-}
+New-JumpstartLocalBox @PSBoundParameters
 
 Write-Host -Object "Done ..." -ForegroundColor Green
 #winget install --exact --id=Microsoft.Sysinternals.Suite --location "C:\Tools" --accept-package-agreements --accept-source-agreements
+Stop-Transcript
 #endregion

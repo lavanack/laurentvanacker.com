@@ -1,4 +1,4 @@
-﻿<#
+<#
 This Sample Code is provided for the purpose of illustration only
 and is not intended to be used in a production environment.  THIS
 SAMPLE CODE AND ANY RELATED INFORMATION ARE PROVIDED "AS IS" WITHOUT
@@ -19,28 +19,31 @@ of the Sample Code.
 
 #region Getting the latest release of DockerCLI 
 $DockerCLIRootUri = "https://download.docker.com/win/static/stable/x86_64/"
-$DockerCLIUri = (Invoke-WebRequest -Uri $DockerCLIRootUri -UseBasicParsing).Links.href | Sort-Object -Descending | Select-Object -First 1
+$DockerCLIUri = (Invoke-WebRequest -Uri $DockerCLIRootUri -UseBasicParsing).Links.href | Where-Object -FilterScript {$_ -match "docker-cli.*\.zip$"} | Sort-Object -Descending | Select-Object -First 1
 $DockerCLIUri = "{0}{1}" -f $DockerCLIRootUri, $DockerCLIUri
 #endregion 
 
 #region Downloading DockerCLI 
 $OutFile = Join-Path -Path $env:TEMP -ChildPath $(Split-Path -Path $DockerCLIUri -Leaf)
 If (-not(Test-Path -Path $OutFile)) {
-    Write-Verbose -Message "Downloading DockerCLI ..."
+    Write-Host -Object "Downloading DockerCLI from '$DockerCLIUri' ..."
     Invoke-WebRequest -Uri $DockerCLIUri -UseBasicParsing -OutFile $OutFile -Verbose
 }
 #endregion 
 
 #region Installing/Unzipping DockerCLI
-$DestinationPath = "C:\Tools"
+$DestinationPath = "C:\Tools\docker"
+Write-Host -Object "Unzipping '$DockerCLIUri' to '$DestinationPath' ..."
 $null = New-Item -Path $DestinationPath -ItemType Directory -Force
 Expand-Archive -Path $OutFile -DestinationPath $DestinationPath -Force
 #endregion
 
 #region Updating System Path
+$BinDestinationPath = Join-Path -Path $DestinationPath -ChildPath "bin"
 $Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-if ($DestinationPath -notin ($Path -split ';')) {
-    [Environment]::SetEnvironmentVariable('Path', "$Path;$DestinationPath", 'Machine')
+if ($BinDestinationPath -notin ($Path -split ';')) {
+    Write-Host -Object "Adding '$BinDestinationPath' to The System Path ..."
+    [Environment]::SetEnvironmentVariable('Path', "$Path;$BinDestinationPath", 'Machine')
 }
 #endregion 
 
