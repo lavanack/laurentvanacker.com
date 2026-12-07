@@ -2328,18 +2328,18 @@ function New-AzLocalAVDVM {
 
     #region Create the virtual machine
     $Parameters = @{
-        Name                    = $VMName
-        ResourceGroupName       = $LogicalNetwork.ResourceGroupName
-        Location                = $Image.Location
-        CustomLocationId        = $Image.ExtendedLocationName
-        ImageName               = $Image.Name
-        NicId                   = $NIC.Id
-        VMSize                  = "Standard_D2s_v5"
-        AdminUsername           = $Credential.UserName
-        AdminPassword           = $Credential.Password
-        OSType                  = "Windows"
-        ProvisionVMAgent        = $true
-        ProvisionVMConfigAgent  = $true
+        Name                   = $VMName
+        ResourceGroupName      = $LogicalNetwork.ResourceGroupName
+        Location               = $Image.Location
+        CustomLocationId       = $Image.ExtendedLocationName
+        ImageName              = $Image.Name
+        NicId                  = $NIC.Id
+        VMSize                 = "Standard_D2s_v5"
+        AdminUsername          = $Credential.UserName
+        AdminPassword          = $Credential.Password
+        OSType                 = "Windows"
+        ProvisionVMAgent       = $true
+        ProvisionVMConfigAgent = $true
     }
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
     $VM = New-AzStackHCIVMVirtualMachine @Parameters        
@@ -2620,8 +2620,11 @@ function New-AzureLocalVMImageFromAzureComputeGalleryImage {
     }
     else {
         #region Disk cleanup
+        $RevokedDiskAccess = $DiskToRemove | Revoke-AzDiskAccess -AsJob | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RevokedDiskAccess:`r`n$($RevokedDiskAccess | Out-String)"
         # Deletion is requested before imports are awaited; these cleanup jobs are not collected.
-        $null = $DiskToRemove | Remove-AzDisk -AsJob
+        $RemovedDisk = $DiskToRemove | Remove-AzDisk -AsJob -Force | Receive-Job -Wait -AutoRemoveJob
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RemovedDisk:`r`n$($RemovedDisk | Out-String)"
         #endregion
 
         $Images = $Jobs | Receive-Job -Wait -AutoRemoveJob
