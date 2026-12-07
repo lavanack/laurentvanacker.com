@@ -262,7 +262,8 @@ $ResourceTypeShortNameHT = $Result | Where-Object -FilterScript { $_.property -n
 
 #region Host Pool Management
 #Getting dedicated ResourceGroup
-$HostPoolResourceGroup = Get-AzResourceGroup -Name rg-*hp-pd-ei-hybrid-demo-*
+$ResourceGroupName = "rg-*hp-pd-ei-hybrid-demo-*"
+$HostPoolResourceGroup = Get-AzResourceGroup -Name $ResourceGroupName
 if ($HostPoolResourceGroup) {
     if ($HostPoolResourceGroup.count -gt 1) {
         $HostPoolResourceGroup = $HostPoolResourceGroup | Out-GridView -OutputMode Single
@@ -320,12 +321,13 @@ While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
 }
 if (Get-AzConnectedMachine @Parameters -ErrorAction Ignore) {
     Remove-AzConnectedMachine @Parameters -ErrorAction Ignore
-    start-Sleep -Seconds 30
+    Start-Sleep -Seconds 30
 }
 #Connecting
-Connect-AzConnectedMachine @Parameters -Location `$Location
+Connect-AzConnectedMachine @Parameters -Location `$Location -ErrorAction Ignore
 
 #Checking
+Start-Sleep -Seconds 30
 Get-AzConnectedMachine @Parameters
 #endregion
 
@@ -347,6 +349,7 @@ Get-AzConnectedMachine @Parameters
 New-AzConnectedMachineExtension @Parameters
 
 #Checking
+Start-Sleep -Seconds 30
 `$Parameters = @{
     Name = "aadlogin"
     ResourceGroupName = `$VMResourceGroupName
@@ -449,6 +452,9 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
         #endregion 
         #endregion
     }
+}
+else {
+    Write-Warning -Message "No '$ResourceGroupName' ResourceGroup found ..." 
 }
 
 #endregion
