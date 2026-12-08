@@ -139,11 +139,7 @@ Invoke-LabCommand -ActivityName 'Windows Virtual Desktop Optimization Tool (VDOT
 #>
 
 Invoke-LabCommand -ActivityName 'Windows Optimization' -ComputerName $Machines -ScriptBlock {
-    $Uri = "https://raw.githubusercontent.com/Azure/RDS-Templates/refs/heads/master/CustomImageTemplateScripts/CustomImageTemplateScripts_2024-03-27/WindowsOptimization.ps1"
-    $OutFile = Join-Path -Path $env:Temp -ChildPath $(Split-Path -Path $Uri -Leaf)
-    Invoke-RestMethod -Uri $Uri -OutFile $OutFile
-    & $OutFile -Optimizations All
-    $null = Remove-Item -Path $OutFile -Force -ErrorAction Ignore
+    Invoke-Expression -Command "& { $(Invoke-RestMethod https://raw.githubusercontent.com/Azure/RDS-Templates/refs/heads/master/CustomImageTemplateScripts/CustomImageTemplateScripts_2024-03-27/WindowsOptimization.ps1) } -All" -Verbose
 }
 
 Restart-LabVM -ComputerName $Machines -Wait
