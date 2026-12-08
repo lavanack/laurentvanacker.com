@@ -221,6 +221,7 @@ $DesktopVirtualizationUserRoleAssignments = foreach ($ApplicationGroupReference 
     $ApplicationGroup = $ApplicationGroupReference | Get-AzWvdApplicationGroup
     Get-AzRoleAssignment -Scope $ApplicationGroup.Id | Where-Object { $_.RoleDefinitionName -eq "Desktop Virtualization User" }
 }
+Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$DesktopVirtualizationUserRoleAssignments:`r`n$($DesktopVirtualizationUserRoleAssignments | Out-String)"
 
 if (-not($AzureLocalResourceGroup)) {
     Write-Warning -Message "No '$AzureLocalResourceGroupName' ResourceGroup found"
