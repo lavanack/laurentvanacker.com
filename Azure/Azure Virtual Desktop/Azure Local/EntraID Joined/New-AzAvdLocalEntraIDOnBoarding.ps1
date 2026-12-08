@@ -216,6 +216,12 @@ $AzureLocalResourceGroup = Get-AzResourceGroup -Name $AzureLocalResourceGroupNam
 $PooledHostPoolResourceGroupName = "rg-avdhp-np-ei-azlocal-demo-*"
 $PooledHostPoolResourceGroup = Get-AzResourceGroup -Name $PooledHostPoolResourceGroupName
 $PooledHostPool = Get-AzWvdHostPool -ResourceGroupName $PooledHostPoolResourceGroup.ResourceGroupName -ErrorAction Ignore
+#Getting the 'Desktop Virtualization User Role' Assignment to give the 'Virtual Machine User Login' RBAC Assignment to the same users/groups
+$DesktopVirtualizationUserRoleAssignments = foreach ($ApplicationGroupReference in $PooledHostPool.ApplicationGroupReference) {
+    $ApplicationGroup = $ApplicationGroupReference | Get-AzWvdApplicationGroup
+    Get-AzRoleAssignment -Scope $ApplicationGroup.Id | Where-Object { $_.RoleDefinitionName -eq "Desktop Virtualization User" }
+}
+
 if (-not($AzureLocalResourceGroup)) {
     Write-Warning -Message "No '$AzureLocalResourceGroupName' ResourceGroup found"
 }
@@ -248,5 +254,31 @@ else {
         $SelectedStackHciClusterVMs = $StackHciClusterVMs | Out-GridView -PassThru
         $Credential = Get-Credential -Message "Guest OS administrator credentials" -UserName $env:USERNAME
         $SelectedStackHciClusterVMs | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -PooledHostPool $PooledHostPool -Verbose
+
+        #region RBAC Assignments
+        $ResourceGroupNames = $SelectedStackHciClusterVMs.ResourceGroupName | Select-Object -Unique
+        foreach ($ResourceGroupName in $ResourceGroupNames) {
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ResourceGroupName: $ResourceGroupName"
+            #region 'Virtual Machine User Login' RBAC Assignment
+            $RoleDefinition = Get-AzRoleDefinition -Name "Virtual Machine User Login"
+            foreach ($DesktopVirtualizationUserRoleAssignment in $DesktopVirtualizationUserRoleAssignments) {
+                $Parameters = @{
+                    ObjectId           = $DesktopVirtualizationUserRoleAssignment.ObjectId
+                    ResourceGroupName  = $ResourceGroupName
+                    RoleDefinitionName = $RoleDefinition.Name
+                }
+                Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
+
+                while (-not(Get-AzRoleAssignment @Parameters)) {
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Assigning the '$($Parameters.RoleDefinitionName)' RBAC role to the '$($Parameters.ObjectId)' Identity on the '$($Parameters.ResourceGroupName)' ResourceGroup"
+                    $RoleAssignment = New-AzRoleAssignment @Parameters -ErrorAction Ignore
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RoleAssignment:`r`n$($RoleAssignment | Out-String)"
+                    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping 30 seconds"
+                    Start-Sleep -Seconds 30
+                }
+            }
+            #endregion
+        }
     }
+    #endregion
 }
