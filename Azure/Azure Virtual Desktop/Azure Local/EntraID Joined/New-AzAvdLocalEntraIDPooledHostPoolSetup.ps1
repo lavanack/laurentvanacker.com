@@ -114,7 +114,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
         Name                  = $CurrentHostPool.Name
         FriendlyName          = "{0} (HostPool Friendly Name)" -f $CurrentHostPool.Name
         ResourceGroupName     = $HostPoolResourceGroupName
-        HostPoolType          = 'Personal'
+        HostPoolType          = 'Pooled'
         LoadBalancerType      = $CurrentHostPool.LoadBalancerType
         PreferredAppGroupType = $CurrentHostPool.PreferredAppGroupType
         Location              = $CurrentHostPool.Location
