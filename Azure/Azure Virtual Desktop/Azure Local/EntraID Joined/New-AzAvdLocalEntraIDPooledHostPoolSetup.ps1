@@ -16,11 +16,112 @@ attorneys' fees, that arise or result from the use or distribution
 of the Sample Code.
 #>
 
-#requires -Modules Az.Accounts, Az.DesktopVirtualization, Az.Monitor, Az.OperationalInsights, Az.Resources
-#From https://learn.microsoft.com/en-us/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid?tabs=arcaccess-portal%2Cdeployavd-portal%2Cvalidateavd-portal
+<#
+.SYNOPSIS
+Creates a pooled Azure Virtual Desktop environment for Entra-joined Azure Local VMs.
 
-#region function definitions 
+.DESCRIPTION
+Connects to Azure interactively if no access token is available and registers the
+DesktopVirtualization, HybridCompute, and HybridConnectivity resource providers
+in the current subscription.
+
+Creates separate host pool and VM resource groups, a pooled host pool with a
+system-assigned managed identity, a desktop application group, an AVD workspace,
+and a Log Analytics workspace. Configures diagnostics and role assignments.
+Does not create, join, or onboard session host VMs.
+
+.EXAMPLE
+PS> & '.\New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1'
+
+Runs setup using the location configured in the main section and the function's
+default Entra ID group name, AVD Users. Review both values before running.
+
+.INPUTS
+None. This script does not accept pipeline input or expose script parameters.
+
+.OUTPUTS
+System.Management.Automation.PSCustomObject
+Resource provider registration results containing ProviderNamespace and
+RegistrationState. Interactive sign-in can also emit Azure context information.
+The host pool returned by the setup function is captured by the main section.
+
+.NOTES
+Sample code; review and test before use. Requires the following modules:
+Az.Accounts: Azure authentication, access tokens, and context.
+Az.DesktopVirtualization: host pools, application groups, desktops, and workspaces.
+Az.Monitor: diagnostic settings and log settings objects.
+Az.OperationalInsights: Log Analytics workspace creation.
+Az.Resources: resource groups, locations, providers, Entra ID lookups, and Azure RBAC.
+
+Select the intended subscription with Set-AzContext after signing in with
+Connect-AzAccount. The script otherwise uses the current Azure context.
+Use an interactive user identity with permissions to register resource providers,
+create the resources, read Entra ID groups and users, and create role assignments
+at the affected scopes. The configured Entra ID group must already exist for the
+VM sign-in role assignment to succeed.
+
+Requires HTTPS access to Azure and raw.githubusercontent.com for Azure Naming Tool
+metadata. Changes the current location to the script directory. Each run generates
+new resource names and can incur Azure charges, including Log Analytics charges.
+There is no WhatIf mode or automatic rollback. Role assignment retries have no
+timeout, so persistent permission or lookup failures can leave the script waiting.
+
+.LINK
+https://learn.microsoft.com/en-us/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
+#>
+
+#requires -Modules Az.Accounts, Az.DesktopVirtualization, Az.Monitor, Az.OperationalInsights, Az.Resources
+
+#region Function definitions
 function New-AzAvdLocalEntraIDPooledHostPoolSetup {
+    <#
+    .SYNOPSIS
+    Creates the AVD resources and access assignments for Azure Local session hosts.
+
+    .DESCRIPTION
+    Generates resource names from Azure Naming Tool metadata and a random
+    three-digit suffix. Creates host pool and VM resource groups, a pooled host
+    pool using breadth-first load balancing and Microsoft Entra authentication,
+    a desktop application group, an AVD workspace, and a Log Analytics workspace.
+    Sends all diagnostic log categories for the AVD resources to Log Analytics.
+
+    Grants Desktop Virtualization Contributor to the signed-in user on the host
+    pool resource group and Reader to the host pool's managed identity on the VM
+    resource group. Grants the configured group Desktop Virtualization User on
+    the application group and Virtual Machine User Login on the VM resource group.
+    These resource group assignments apply to resources throughout their scope.
+
+    .PARAMETER Location
+    Azure region used for the created resources. Defaults to centralus and is
+    validated against Get-AzLocation in the current Azure context.
+
+    .PARAMETER EntraIDGroupName
+    Display name of an existing Entra ID group to receive desktop access and VM
+    sign-in permissions. Defaults to AVD Users. Use a uniquely named group.
+    If no group is found, only the application group assignment falls back to the
+    signed-in user; the later VM sign-in assignment still requires the group.
+
+    .EXAMPLE
+    PS> New-AzAvdLocalEntraIDPooledHostPoolSetup -Location 'centralus' -EntraIDGroupName 'AVD Users' -Verbose
+
+    Creates a new environment in the current subscription for the existing group.
+    This example assumes the function has been loaded, Azure sign-in is complete,
+    and the required resource providers have been registered.
+
+    .INPUTS
+    None. This function does not accept pipeline input.
+
+    .OUTPUTS
+    Microsoft.Azure.PowerShell.Cmdlets.DesktopVirtualization.Models.HostPool
+    The created pooled host pool.
+
+    .NOTES
+    Enables Start VM on Connect and a system-assigned host pool identity, but does
+    not deploy VMs or configure any additional prerequisites for those features.
+    Host pool registration information expires after one day.
+    Each invocation creates a new environment rather than updating an existing one.
+    Role assignment retries have no timeout, and failures do not roll back resources.
+    #>
     [CmdletBinding(PositionalBinding = $false)]
     param
     (
@@ -31,21 +132,20 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
 
-    #region Building an Hashtable to get the shortname of every Azure location based on a JSON file on the Github repository of the Azure Naming Tool
+    #region Map Azure locations to Azure Naming Tool abbreviations
     $AzLocation = Get-AzLocation | Select-Object -Property Location, DisplayName | Group-Object -Property DisplayName -AsHashTable -AsString
     $ANTResourceLocation = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/main/src/repository/resourcelocations.json
     $shortNameHT = $ANTResourceLocation | Select-Object -Property name, shortName, @{Name = 'Location'; Expression = { $AzLocation[$_.name].Location } } | Where-Object -FilterScript { $_.Location } | Group-Object -Property Location -AsHashTable -AsString
     #endregion
 
-    #region Building an Hashtable to get the prefix of every Azure resource type based on a JSON file on the Github repository of the Azure Naming Tool
+    #region Load resource type prefixes from Azure Naming Tool metadata
     $Result = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/refs/heads/main/src/repository/resourcetypes.json 
     $ResourceTypeShortNameHT = $Result | Where-Object -FilterScript { $_.property -notin @('Linux') } | Select-Object -Property resource, shortName, property, lengthMax | Group-Object -Property resource -AsHashTable -AsString
     #endregion
 
-    #region Resource Naming
+    #region Generate resource names not already used by either resource group
     $AzureVMNameMaxLength = $ResourceTypeShortNameHT["Compute/virtualMachines"].lengthMax
     $LocationShortName = $shortNameHT[$Location].shortName
-    #Naming convention based on https://github.com/microsoft/CloudAdoptionFramework/tree/master/ready/AzNamingTool
     $ResourceGroupNamePrefix = $ResourceTypeShortNameHT["Resources/resourcegroups"].ShortName
     $HostPoolNamePrefix = $ResourceTypeShortNameHT["DesktopVirtualization/hostPools"].ShortName
     $VirtualMachinePrefix = $ResourceTypeShortNameHT["Compute/virtualMachines"].ShortName
@@ -62,7 +162,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VMResourceGroupName: $VMResourceGroupName"
     #endregion 
 
-    #region ResourceGroup
+    #region Create separate resource groups for AVD resources and session host VMs
     $HostPoolResourceGroup = Get-AzResourceGroup -Name $HostPoolResourceGroupName -ErrorAction Ignore 
     if ($null -eq $HostPoolResourceGroup) {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Creating the '$HostPoolResourceGroupName' ResourceGroup"
@@ -75,7 +175,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     }
     #endregion
 
-    #region RBAC Assignments for myself
+    #region Grant the signed-in user access to manage AVD resources
     #region 'Desktop Virtualization Contributor' RBAC Assignment
     $RoleDefinition = Get-AzRoleDefinition -Name "Desktop Virtualization Contributor"
     $Parameters = @{
@@ -94,12 +194,12 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
 
     #endregion
 
-    #region Log Analytics WorkSpace
+    #region Create the shared Log Analytics destination for AVD diagnostic logs
     $LogAnalyticsWorkSpace = New-AzOperationalInsightsWorkspace -Location $Location -Name $LogAnalyticsWorkSpaceName -Sku pergb2018 -ResourceGroupName $HostPoolResourceGroup.ResourceGroupName -Force
     #endregion
 
-    #region HostPool Setup
-    #region Create a HostPool
+    #region Host pool setup
+    #region Create a pooled host pool with Microsoft Entra authentication
     $CurrentHostPool = [PSCustomObject] @{
         Name                  = $HostPoolName
         LoadBalancerType      = "BreadthFirst"
@@ -109,6 +209,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
         WorkSpaceName         = $HostPoolResourceGroupName -replace "^rg", "ws"
     }
 
+    # Enable Entra authentication; disable COM port, location, printer, drive, and USB redirection.
     $CustomRdpProperty = "enablerdsaadauth:i:1;redirectcomports:i:0;redirectlocation:i:0;redirectprinters:i:0;drivestoredirect:s:;usbdevicestoredirect:s:;"
     $Parameters = @{
         Name                  = $CurrentHostPool.Name
@@ -119,8 +220,6 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
         PreferredAppGroupType = $CurrentHostPool.PreferredAppGroupType
         Location              = $CurrentHostPool.Location
         StartVMOnConnect      = $true
-        # From https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/rdp-files?context=%2Fazure%2Fvirtual-desktop%2Fcontext%2Fcontext#device-redirection
-        # No RDP redirection for COM ports, Local Drives and printers.
         ExpirationTime        = (Get-Date).ToUniversalTime().AddDays(1).ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
         CustomRdpProperty     = $CustomRdpProperty
         IdentityType          = "SystemAssigned"
@@ -130,7 +229,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     $CurrentAzWvdHostPool = New-AzWvdHostPool @Parameters
     #endregion
 
-    #region RBAC Assignments for the HostPool System-Assigned Managed Identity
+    #region Grant the host pool identity read access to the VM resource group
     #region 'Reader' RBAC Assignment
     $RoleDefinition = Get-AzRoleDefinition -Name "Reader"
     $Parameters = @{
@@ -148,7 +247,7 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     #endregion 
     #endregion
 
-    #region Enabling Diagnostics Setting for the HostPool
+    #region Send all host pool diagnostic log categories to Log Analytics
     $Log = New-AzDiagnosticSettingLogSettingsObject -Enabled $true -CategoryGroup allLogs 
     $HostPoolDiagnosticSetting = New-AzDiagnosticSetting -Name $CurrentAzWvdHostPool.Name -ResourceId $CurrentAzWvdHostPool.Id -WorkspaceId $LogAnalyticsWorkSpace.ResourceId -Log $Log
     #endregion
@@ -180,9 +279,9 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     $null = Get-AzWvdDesktop @parameters | Update-AzWvdDesktop -FriendlyName $CurrentHostPool.Name
     #endregion
 
-    #region RBAC Assignments for the end-users
+    #region Grant desktop application group access
     #region 'Desktop Virtualization User' RBAC Assignment
-    # Get the object ID of the user group you want to assign to the application group
+    # The user fallback applies only to desktop access, not to the later VM sign-in assignment.
     $EntraIDGroup = Get-AzADGroup -DisplayName $EntraIDGroupName
 
     if ($EntraIDGroup) {
@@ -191,7 +290,6 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     else {
         $ObjectId = (Get-AzADUser -ObjectId  $((Get-AzContext).Account.Id)).Id
     }
-    # Assign users to the application group
     #region 'Desktop Virtualization User' RBAC Assignment
     $RoleDefinition = Get-AzRoleDefinition -Name "Desktop Virtualization User"
 
@@ -215,14 +313,14 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     #endregion 
     #endregion
 
-    #region Enabling Diagnostics Setting for the Desktop Application Group
+    #region Send all application group diagnostic log categories to Log Analytics
     $Log = New-AzDiagnosticSettingLogSettingsObject -Enabled $true -CategoryGroup allLogs 
     $DesktopApplicationGroupDiagnosticSetting = New-AzDiagnosticSetting -Name $CurrentAzDesktopApplicationGroup.Name -ResourceId $CurrentAzDesktopApplicationGroup.Id -WorkspaceId $LogAnalyticsWorkSpace.ResourceId -Log $Log
     #endregion
     #endregion
 
-    #region Workspace Setup
-    #region Create a Workspace
+    #region AVD workspace setup
+    #region Publish the desktop application group through an AVD workspace
     $ApplicationGroupReference = $CurrentAzDesktopApplicationGroup.Id
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ApplicationGroupReference: $($ApplicationGroupReference -join ', ')"
 
@@ -240,13 +338,13 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] The WorkSpace for the '$($CurrentHostPool.Name)' Host Pool (in the '$($CurrentHostPool.ResourceGroupName)' Resource Group) is created"
     #endregion
 
-    #region Enabling Diagnostics Setting for the WorkSpace
+    #region Send all AVD workspace diagnostic log categories to Log Analytics
     $Log = New-AzDiagnosticSettingLogSettingsObject -Enabled $true -CategoryGroup allLogs 
     $WorkSpaceDiagnosticSetting = New-AzDiagnosticSetting -Name $CurrentAzWvdWorkspace.Name -ResourceId $CurrentAzWvdWorkspace.Id -WorkspaceId $LogAnalyticsWorkSpace.ResourceId -Log $Log
     #endregion
     #endregion
 
-    #region RBAC Assignments for the end-users
+    #region Grant the existing Entra ID group sign-in access across the VM resource group
     #region "Virtual Machine User Login"
     $RoleDefinition = Get-AzRoleDefinition -Name "Virtual Machine User Login"
     $EntraIDGroup = Get-AzADGroup -DisplayName $EntraIDGroupName
@@ -279,11 +377,11 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
 Clear-Host
 $Error.Clear()
 $CurrentScript = $MyInvocation.MyCommand.Path
-#Getting the current directory (where this script file resides)
+# Resolve relative paths from the script's directory.
 $CurrentDir = Split-Path -Path $CurrentScript -Parent
 Set-Location -Path $CurrentDir
 
-#region Login to your Azure subscription.
+#region Sign in interactively if the current context cannot provide an access token
 While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
     Connect-AzAccount
 }
@@ -292,13 +390,14 @@ While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
 $SubscriptionId = (Get-AzContext).Subscription.Id
 $Location = "centralus"
 
-#region Registering required Providers
+#region Register providers required for Azure Virtual Desktop on Azure Local
 $AzResourceProviders = "Microsoft.DesktopVirtualization", "Microsoft.HybridCompute", "Microsoft.HybridConnectivity"
 $Jobs = foreach ($AzResourceProvider in $AzResourceProviders) {
     Register-AzResourceProvider -ProviderNamespace $AzResourceProvider -AsJob
 }
 $Jobs | Receive-Job -Wait -AutoRemoveJob | Select-Object -Property ProviderNamespace, RegistrationState
 
+# The function's default EntraIDGroupName is used unless added to this parameter set.
 $Parameters = @{
     Location = $Location 
     Verbose  = $true
