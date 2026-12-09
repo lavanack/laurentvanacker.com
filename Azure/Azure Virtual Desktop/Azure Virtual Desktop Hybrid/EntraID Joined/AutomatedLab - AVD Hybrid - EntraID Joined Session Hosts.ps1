@@ -15,6 +15,70 @@ Our suppliers from and against any claims or lawsuits, including
 attorneys' fees, that arise or result from the use or distribution
 of the Sample Code.
 #>
+
+<#
+.SYNOPSIS
+    Builds two Microsoft Entra-joined AVD hybrid session hosts in a Hyper-V lab.
+.DESCRIPTION
+    Creates two Windows 11 Enterprise VMs with AutomatedLab, installs the Telnet client,
+    applies Windows optimizations, and saves a FullInstall checkpoint before onboarding.
+    Writes an RDCMan connection file and removes existing Microsoft Entra device objects
+    whose display names match the guest names.
+
+    Finds an existing personal host pool and its VM resource group by naming convention.
+    Copies an Azure Arc onboarding and Microsoft Entra join script into each guest, opens
+    RDCMan, and waits for the operator to run the guest script manually. After matching
+    device and Azure Arc resource names appear, creates a one-day host pool registration
+    token and installs the CloudDevice extension on each Azure Arc machine.
+.EXAMPLE
+    & '.\AutomatedLab - AVD Hybrid - EntraID Joined Session Hosts.ps1'
+
+    Runs the interactive deployment from an elevated PowerShell session after reviewing
+    the lab configuration, Azure context, and Microsoft Graph context.
+.EXAMPLE
+    Get-Help '.\AutomatedLab - AVD Hybrid - EntraID Joined Session Hosts.ps1' -Full
+
+    Displays the workflow, prerequisites, and destructive-operation warnings.
+.INPUTS
+    None. This script does not accept pipeline input or script parameters.
+.OUTPUTS
+    Deployment progress and objects returned by the invoked commands. Also writes a
+    timestamped transcript beside this script, AVDHybrid.rdg in the Documents folder,
+    and AzureArcOnboardingEntraIDJoin.ps1 at the system drive root of each guest.
+.NOTES
+    Interactive, non-production sample. Requires administrator rights, a Hyper-V host
+    (with nested virtualization enabled when applicable), AutomatedLab installation
+    media for Windows 11 Enterprise, and the modules declared by #requires. RDCMan,
+    Out-GridView, Internet access, and Azure resource management commands must be available.
+
+    Review the lab name, guest names, credentials, Wi-Fi adapter, IP ranges, and resource
+    group search pattern. The personal host pool and associated VM resource group must
+    already exist. Use the intended Azure subscription and Microsoft Graph tenant;
+    existing authenticated contexts are reused without checking that their tenants match.
+
+    Microsoft Graph sign-in requests Device.ReadWrite.All. Device cleanup requires
+    appropriate consent and directory permissions. Azure permissions must allow Arc
+    onboarding, extension management, and host pool registration token creation.
+
+    WARNING: Removes an existing AutomatedLab lab named AVDHybrid without confirmation.
+    Deletes every Entra device object matching either guest display name, not only
+    objects created by this lab. Guest onboarding also removes an existing same-named
+    Azure Arc machine resource in the selected VM resource group.
+
+    Run the generated script manually in an elevated PowerShell session in each guest.
+    The parent waits without a timeout for matching Entra display names and Azure Arc
+    resource names; it does not validate device join state, agent health, or AVD readiness.
+
+    The AD Joined variant uses the same default lab name, guest names, and RDCMan file
+    name. Do not treat the two configurations as independent deployments without changing
+    those values. This sample stores a hard-coded password in Credential Manager and a
+    local-machine DPAPI-protected password in RDCMan. Credential deletion is disabled.
+    Protect generated files and the transcript; the transcript ends before cloud onboarding.
+.LINK
+    https://automatedlab.org/
+.LINK
+    https://learn.microsoft.com/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
+#>
 #requires -Version 5 -Modules AutomatedLab, @{ ModuleName='Az.DesktopVirtualization'; RequiredVersion="5.4.6" }, Az.ConnectedMachine, @{ ModuleName='Microsoft.Graph.Beta.Identity.DirectoryManagement'; MaximumVersion="2.25.0" } -RunAsAdministrator 
 
 <#
@@ -33,7 +97,7 @@ Import-Module -Name AutomatedLab -Verbose
 try { while (Stop-Transcript) {} } catch {}
 Clear-Host
 $CurrentScript = $MyInvocation.MyCommand.Path
-#Getting the current directory (where this script file resides)
+# Resolve relative paths from the script's directory.
 $CurrentDir = Split-Path -Path $CurrentScript -Parent
 Set-Location -Path $CurrentDir
 
@@ -58,23 +122,23 @@ $AVDHybrid02IPv4Address = '10.0.0.102'
 $LabName = 'AVDHybrid'
 #endregion
 
-#Cleaning previously existing lab
+# Destructive: remove any existing lab with this name before rebuilding it.
 if ($LabName -in (Get-Lab -List)) {
     Remove-Lab -Name $LabName -Confirm:$false -ErrorAction SilentlyContinue
 }
 
-#create an empty lab template and define where the lab XML files and the VMs will be stored
+# Create the lab definition using AutomatedLab's default storage locations.
 New-LabDefinition -Name $LabName -DefaultVirtualizationEngine HyperV
 
-#make the network definition
+# Separate the private lab network from the Wi-Fi-backed external network.
 Add-LabVirtualNetworkDefinition -Name $LabName -HyperVProperties @{ SwitchType = 'Internal' } -AddressSpace $NetworkID
 Add-LabVirtualNetworkDefinition -Name 'Default Switch' -HyperVProperties @{ SwitchType = 'External'; AdapterName = 'Wi-Fi' }
 
 
-#these credentials are used for connecting to the Machines. As this is a lab we use clear-text passwords
+# Lab-only credentials; these are also used in the generated RDP connection settings.
 Set-LabInstallationCredential -Username $Logon -Password $ClearTextPassword
 
-#defining default parameter values, as these ones are the same for all the Machines
+# Share the guest hardware and operating system defaults across both session hosts.
 $PSDefaultParameterValues = @{
     'Add-LabMachineDefinition:Network'         = $LabName
     'Add-LabMachineDefinition:MinMemory'       = 4GB
@@ -86,12 +150,12 @@ $PSDefaultParameterValues = @{
 
 $AVDHybrid01NetAdapter = @()
 $AVDHybrid01NetAdapter += New-LabNetworkAdapterDefinition -VirtualSwitch $LabName -Ipv4Address $AVDHybrid01IPv4Address -InterfaceName Corp
-#Adding an Internet Connection on the DC (Required for PowerShell Gallery)
+# Give the first session host Internet access, including access to PowerShell Gallery.
 $AVDHybrid01NetAdapter += New-LabNetworkAdapterDefinition -VirtualSwitch 'Default Switch' -UseDhcp -InterfaceName Internet
 
 $AVDHybrid02NetAdapter = @()
 $AVDHybrid02NetAdapter += New-LabNetworkAdapterDefinition -VirtualSwitch $LabName -Ipv4Address $AVDHybrid02IPv4Address -InterfaceName Corp
-#Adding an Internet Connection on the DC (Required for PowerShell Gallery)
+# Give the second session host Internet access, including access to PowerShell Gallery.
 $AVDHybrid02NetAdapter += New-LabNetworkAdapterDefinition -VirtualSwitch 'Default Switch' -UseDhcp -InterfaceName Internet
 
 
@@ -102,13 +166,13 @@ $AvdHybrid02Name = "AH02-{0:yyMMddHHmm}" -f $Now
 #>
 $AvdHybrid01Name = "AvdHybrid-01"
 $AvdHybrid02Name = "AvdHybrid-02"
-#AvdHybrid-01 
+# Define the first session host with private and external network adapters.
 Add-LabMachineDefinition -Name $AvdHybrid01Name -NetworkAdapter $AVDHybrid01NetAdapter
-#AvdHybrid-02
+# Define the second session host with private and external network adapters.
 Add-LabMachineDefinition -Name $AvdHybrid02Name -NetworkAdapter $AVDHybrid02NetAdapter
 #endregion
 
-#Installing servers
+# Deploy the two Windows 11 session hosts.
 Install-Lab -Verbose
 #Checkpoint-LabVM -SnapshotName FreshInstall -All -Verbose
 
@@ -138,6 +202,7 @@ Invoke-LabCommand -ActivityName 'Windows Virtual Desktop Optimization Tool (VDOT
 }
 #>
 
+# Download and execute the Azure-hosted optimization script in each guest.
 Invoke-LabCommand -ActivityName 'Windows Optimization' -ComputerName $Machines -ScriptBlock {
     Invoke-Expression -Command "& { $(Invoke-RestMethod https://raw.githubusercontent.com/Azure/RDS-Templates/refs/heads/master/CustomImageTemplateScripts/CustomImageTemplateScripts_2024-03-27/WindowsOptimization.ps1) } -All" -Verbose
 }
@@ -146,6 +211,7 @@ Restart-LabVM -ComputerName $Machines -Wait
 
 Get-Job -Name 'Installation of*' | Wait-Job | Out-Null
 
+# Capture the optimized guests before Azure Arc onboarding and Entra join.
 Checkpoint-LabVM -SnapshotName 'FullInstall' -All
 
 Show-LabDeploymentSummary
@@ -169,6 +235,7 @@ $Servers = foreach ($Machine in $Machines) {
 }
 
 
+# Protect the RDCMan password with local-machine DPAPI, not a portable encryption key.
 $PasswordBytes = [System.Text.Encoding]::Unicode.GetBytes($ClearTextPassword)
 $SecurePassword = [Security.Cryptography.ProtectedData]::Protect($PasswordBytes, $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
 $SecurePasswordStr = [System.Convert]::ToBase64String($SecurePassword)
@@ -230,7 +297,8 @@ catch {
 }
 #endregion
 
-#region Cleaning up the previously existing VMs (if any)
+#region Delete existing Entra device objects with matching guest display names
+# Display names are not unique; all matches are deleted in the current Graph tenant.
 foreach ($Machine in $Machines) {
     $Devices = Get-MgBetaDevice -Filter "displayName eq '$($Machine.Name)'" -ErrorAction Ignore
     foreach ($Device in $Devices) {
@@ -248,26 +316,27 @@ While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
 }
 #endregion
 
-#region Storing VM Credentials in the Windows Credential Manager (or automatic connection via RDCMan or RDP)
+#region Store guest credentials in Windows Credential Manager for RDP connections
 foreach ($Machine in $Machines) {
-    #Escaping non-word characters in the password
+    # Escape non-word password characters for the cmd.exe invocation.
     Start-Process -FilePath "$env:comspec" -ArgumentList "/c", "cmdkey /generic:$Machine /user:$Logon /pass:$($ClearTextPassword -replace "(\W)", '^$1')" -Wait
 }
 #endregion
 
-#region Building an Hashtable to get the prefix of every Azure resource type based on a JSON file on the Github repository of the Azure Naming Tool
+#region Load resource naming prefixes from the Azure Naming Tool repository
 $Result = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/refs/heads/main/src/repository/resourcetypes.json 
 $ResourceTypeShortNameHT = $Result | Where-Object -FilterScript { $_.property -notin @('Linux') } | Select-Object -Property resource, shortName, property, lengthMax | Group-Object -Property resource -AsHashTable -AsString
 #endregion
 
 #region Host Pool Management
-#Getting dedicated ResourceGroup
+# Select the existing host pool resource group; prompt if the pattern matches several.
 $ResourceGroupName = "rg-*hp-pd-ei-hybrid-demo-*"
 $HostPoolResourceGroup = Get-AzResourceGroup -Name $ResourceGroupName
 if ($HostPoolResourceGroup) {
     if ($HostPoolResourceGroup.count -gt 1) {
         $HostPoolResourceGroup = $HostPoolResourceGroup | Out-GridView -OutputMode Single
     }
+    # Derive the VM resource group name by replacing the host pool resource prefix.
     $HostPoolNamePrefix = $ResourceTypeShortNameHT["DesktopVirtualization/hostPools"].ShortName
     $VirtualMachinePrefix = $ResourceTypeShortNameHT["Compute/virtualMachines"].ShortName
     $VMResourceGroupName = $HostPoolResourceGroup.ResourceGroupName -replace "-$($HostPoolNamePrefix)-", "-$($VirtualMachinePrefix)-"
@@ -287,7 +356,36 @@ if ($HostPoolResourceGroup) {
         $TenantId = $Context.Tenant.Id
 
         #region Azure Arc Onboarding
+        # Expand Azure resource values now; escape variables evaluated inside the guest.
         $ScriptBlockContent = @"
+<#
+.SYNOPSIS
+    Onboards this guest to Azure Arc and installs the Microsoft Entra login extension.
+.DESCRIPTION
+    Run manually in an elevated PowerShell session inside each lab guest. Installs missing
+    Az modules and signs in with device authentication if no access token is available.
+    The destination subscription and VM resource group are embedded by the parent script.
+
+    Removes an existing Azure Arc resource with this computer's name in the destination
+    resource group, connects the guest to Azure Arc, and installs AADLoginForWindows as
+    the aadlogin extension. Displays extension details and dsregcmd /status for inspection.
+.EXAMPLE
+    .\AzureArcOnboardingEntraIDJoin.ps1
+
+    Onboards this guest and installs the login extension using the embedded Azure destination.
+.INPUTS
+    None. This generated script has no parameters.
+.OUTPUTS
+    Module installation, Azure authentication, Azure Arc and extension command output,
+    and device registration status from dsregcmd.
+.NOTES
+    Requires administrator rights, Internet access, and Azure permissions for onboarding
+    and extension management. Verify the embedded subscription and resource group before
+    running. Existing Azure authentication is reused rather than explicitly switched.
+    A same-named Azure Arc resource can be deleted. Fixed 30-second waits do not guarantee
+    provisioning completion; review extension status and device registration output.
+#>
+Clear-Host
 #Set-WinUserLanguageList -LanguageList fr-fr -Force
 `$null = Get-PackageProvider -Name Nuget -ForceBootstrap -Force
 #Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force
@@ -314,7 +412,7 @@ While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
 `$Location = (Get-AzResourceGroup -ResourceGroupName `$VMResourceGroupName).Location
 
 #region Azure Arc Join
-#removing any existing Azure Arc Hybrid Machine with the same name
+# Replace an existing Azure Arc machine resource with this guest's computer name.
 `$Parameters = @{
     ResourceGroupName = `$VMResourceGroupName
     Name = `$env:COMPUTERNAME
@@ -323,20 +421,20 @@ if (Get-AzConnectedMachine @Parameters -ErrorAction Ignore) {
     Remove-AzConnectedMachine @Parameters -ErrorAction Ignore
     Start-Sleep -Seconds 30
 }
-#Connecting
+# Register this guest with Azure Arc in the selected resource group.
 Connect-AzConnectedMachine @Parameters -Location `$Location -ErrorAction Ignore
 
-#Checking
+# Wait briefly before displaying the Azure Arc machine resource.
 Start-Sleep -Seconds 30
 Get-AzConnectedMachine @Parameters
 #endregion
 
 #region EntraID Join
 `$settings = @{
-    # IMPORTANT: must be present even empty
+    # Keep mdmId present even when no MDM identifier is configured.
     mdmId = ""   
 }
-#Connecting
+# Install the Entra login extension on the Azure Arc machine.
 `$Parameters = @{
     Name = "aadlogin"
     ResourceGroupName = `$VMResourceGroupName
@@ -348,7 +446,7 @@ Get-AzConnectedMachine @Parameters
 }
 New-AzConnectedMachineExtension @Parameters
 
-#Checking
+# Inspect extension provisioning after a fixed delay; this is not a completion poll.
 Start-Sleep -Seconds 30
 `$Parameters = @{
     Name = "aadlogin"
@@ -364,6 +462,7 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
 "@
 
         $FilePath = Join-Path -Path $env:SystemDrive -ChildPath "AzureArcOnboardingEntraIDJoin.ps1"
+        # Copy the generated script to each guest; this does not execute it.
         Invoke-LabCommand -ActivityName 'Copying Azure Arc Onboarding Script Locally' -ComputerName $Machines -ScriptBlock {
             $using:ScriptBlockContent | Out-File -FilePath $using:FilePath
         } #-AsJob
@@ -373,10 +472,11 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
             Start-Process -FilePath "$env:comspec" -ArgumentList "/c", "mstsc /v:$Machine" #-Wait
         }
         #>
+        # Copy the guest-local path for the operator, then open the RDP connection file.
         $FilePath | Set-ClipBoard
         & $RDCManFilePath
 
-        #region Waiting the Waiting the EntraID join and the Azure Arc Onboarding complete
+        #region Wait for matching Entra device and Azure Arc resource names
         <#
 		#Write-Host -Object "Run the '$FilePath' PowerShell script from $($Machines -join ', ') ..."
         Do {
@@ -391,7 +491,7 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
             #region EntraID Join
             $Filter = ($Machines.Name | ForEach-Object -Process { "displayName eq '$_'" }) -join " or "
             $EntraIDDevices = Get-MgBetaDevice -Filter $Filter -All
-            #Will be null if all the machines are EntraID joined
+            # Matching display names do not by themselves prove the guests are Entra joined.
             if ($EntraIDDevices) {
                 $CompareEntraIDJoin = Compare-Object -ReferenceObject $Machines.Name -DifferenceObject $EntraIDDevices.DisplayName
             }
@@ -400,16 +500,16 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
             }
             #endregion
 
-            #Azure Arc Onboarding
+            # Look up the expected Azure Arc resources by guest computer name.
             $ConnectedMachines = foreach ($MachineName in $Machines.Name) {
                 $Parameters = @{
                     ResourceGroupName = $VMResourceGroup.ResourceGroupName
                     Name              = $MachineName
                 }
-                #Connecting
+                # Query only; onboarding is performed by the script run inside each guest.
                 Get-AzConnectedMachine @Parameters -ErrorAction Ignore
             }
-            #Will be null if all the machines are onboarded on Azure Arc
+            # A null comparison means the names match only when resources were found.
             if ($ConnectedMachines) {
                 $CompareAzureArcOnBoarding = Compare-Object -ReferenceObject $Machines.Name -DifferenceObject $ConnectedMachines.Name
             }
@@ -431,17 +531,18 @@ Write-Host -Object "``r``nDone ..." -ForegroundColor Green
         #endregion 
 
         #region Generate a host pool registration key
+        # Use a UTC expiry one day from now; pass the token as an extension protected setting.
         $ExpiresUtc = (Get-Date).ToUniversalTime().AddDays(1).ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ")
         $RegistrationInfo = New-AzWvdRegistrationInfo -ResourceGroupName $PersonalHostPool.ResourceGroupName -HostPoolName $PersonalHostPool.Name -ExpirationTime $ExpiresUtc
         $RegistrationToken = $RegistrationInfo.Token
         #endregion
 
         #region Installing the CloudDevice Extension
-        # Settings
+        # Preserve the sample's hybrid-host setting; the Entra login extension is separate.
         $settings = @{ isCloudDevice = $false }
         $protectedSettings = @{ registrationToken = $RegistrationToken }
 
-        #Installing the CloudDevice Extension
+        # Install the extension on each Azure Arc machine to register it with the host pool.
         foreach ($Machine in $Machines) {
             Write-Host "Install the CloudDevice Extension on '$($Machine.Name)' ..."
             New-AzConnectedMachineExtension -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension' -ResourceGroupName $VMResourceGroup.ResourceGroupName -MachineName $Machine.Name -Location $Location -Publisher 'Microsoft.AzureVirtualDesktop' -ExtensionType 'CloudDeviceExtension' -Setting $settings -ProtectedSetting $protectedSettings -verbose
@@ -460,6 +561,7 @@ else {
 #endregion
 
 #region Removing VM Credentials
+# Optional cleanup only: credential deletion is disabled in this sample.
 foreach ($Machine in $Machines) {
     #Start-Process -FilePath "$env:comspec" -ArgumentList "/c", "cmdkey /delete:$Machine" -Wait
 }
