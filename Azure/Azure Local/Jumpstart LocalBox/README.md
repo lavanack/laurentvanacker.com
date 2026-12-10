@@ -248,8 +248,10 @@ documented by upstream Jumpstart:
   `azureLocalInstanceLocation` selects the Azure Local instance region. The
   sample region assignments in the coordinator are comments and do not
   override the parameters or automatic region selection.
-- The deployment call enables Azure Spot pricing and automatic cluster-resource
-  upgrades. Spot capacity may be unavailable or the VM may be evicted.
+- The deployment call now derives Azure Spot pricing from `$Spot.IsPresent`;
+  omitting `-Spot` disables Spot pricing. Automatic cluster-resource upgrades
+  remain enabled. Explicitly passing `-Spot` currently fails at the coordinator
+  call; see the parameter limitation below.
 - `New-JumpstartLocalBoxDeployment` defaults `governResourceTags` to `true`. In the
   upstream template, the related governance tags are intended for Microsoft
   internal lab tenants. Review this setting and the `tags` parameter before
@@ -266,7 +268,7 @@ script.
 
 ### Script input parameters
 
-The script exposes six optional top-level parameters:
+The script exposes seven optional top-level parameters:
 
 | Parameter                    | Type       | Behavior when omitted                                                                                                                                 | Purpose                                                                                                                                                                                                   |
 | ---------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -276,6 +278,16 @@ The script exposes six optional top-level parameters:
 | `SubscriptionId` | `string` | Uses `(Get-AzContext).Subscription.Id`. | Subscription used for quota checks; does not change the active deployment context. Keep it aligned with the active subscription. |
 | `GitDir` | `string` | Uses `C:\Source Control\GitHub\Cloned repositories`. | Parent directory for the `azure_arc` Git checkout containing the LocalBox Bicep templates. |
 | `AVD`                        | `switch`   | Disabled; skips the additional AVD image and VM workflow.                                                                                             | Enables Marketplace and Azure Compute Gallery image imports, temporary export-disk cleanup, and sample Azure Local VM creation after LocalBox configuration.                                              |
+| `Spot` | `switch` | Disabled; deployment requests non-Spot pricing. | Intended to enable Azure Spot pricing for the LocalBox host. Currently fails when explicitly supplied because the coordinator does not declare this parameter. |
+
+> **Current `-Spot` limitation:** The entry point forwards explicitly supplied
+> parameters through `New-JumpstartLocalBox @PSBoundParameters`, but that function
+> does not yet declare `Spot`. Passing `-Spot` (including `-Spot:$false`) causes
+> a parameter-binding error at that call, after the entry point's provider
+> registration and dependency checks. Omit the switch to use non-Spot pricing.
+> The coordinator must accept and forward the switch before the opt-in path is
+> usable. Script and coordinator help still describe Spot pricing as always
+> enabled; the deployment call no longer does so.
 
 You can omit either region parameter independently: the omitted parameter uses its
 automatic region list, while the supplied parameter restricts that side of the
@@ -312,10 +324,12 @@ is skipped; a positive result does not guarantee sufficient family quota,
 physical capacity, or that SKU restrictions permit deployment.
 Despite its name, `AvailablePerVMQuota` contains remaining family vCPUs;
 `AvailablePerCoreQuota` is a whole-VM count based on the regional `cores` quota.
-The helpers do not query the separate Spot vCPU quota, even though the deployment
-enables Spot pricing. Quota API failures produce warnings, but the quota helpers'
+The helpers do not query the separate Spot vCPU quota; they cannot validate Spot
+quota if the opt-in path is corrected and enabled. Quota API failures produce warnings, but the quota helpers'
 arithmetic is not guarded against missing limits or zero quota, so those cases
 may not yield a usable estimate.
+A no-availability warning now identifies the current deployment region being
+checked before the script moves to the next location.
 If deployment returns a non-success provisioning state, the script requests removal
 of that attempt's generated resource group and tries the next
 `azureLocalInstanceLocation`. If those combinations fail, it moves to the next
@@ -333,8 +347,9 @@ configured combination succeeds, the LocalBox configuration and any requested
 AVD image/VM steps do not have a successful deployment to continue with.
 
 These are the only application-specific parameters accepted by the script when
-launched. Other deployment choices, including Spot pricing, automatic cluster
-resource upgrades, Bastion, and governance tags, remain set inside the helper
+launched, subject to the `-Spot` forwarding limitation above. Other deployment
+choices, including automatic cluster resource upgrades, Bastion, and governance
+tags, remain set inside the helper
 functions and must be changed there. The script also accepts common PowerShell
 parameters such as `-Verbose`.
 
@@ -409,8 +424,8 @@ validate the guest script's exit code or the network's settings.
    .\New-JumpstartLocalBox.ps1
    ```
 
-   This runs the LocalBox workflow without the additional AVD image imports
-   and sample VMs.
+   This runs the LocalBox workflow with non-Spot pricing and without the
+   additional AVD image imports and sample VMs.
 
 4. Complete the credential prompt and any Azure sign-in or RDP prompts. Monitor
    the deployment in the Azure portal and the PowerShell transcript. The script
@@ -537,8 +552,10 @@ organization's retention requirements.
   imports with `-AsAJob` require caller-managed cleanup, while calls without the
   switch request deletion before imports finish.
   Verbose output can include SAS URLs; protect it and the transcript accordingly.
-- **Spot VMs can be interrupted.** This copy enables Spot pricing for the
-  LocalBox client VM; confirm that this is suitable for the workload.
+- **Non-Spot pricing is now the default.** Do not assume previous Spot pricing
+  applies when estimating costs. The new `-Spot` opt-in is currently blocked by
+  the coordinator parameter mismatch described above. If that path is corrected
+  and enabled, Spot capacity may be unavailable and the host VM may be evicted.
 - **Resource providers are registered at subscription scope.** Provider
   registrations are not automatically undone when the LocalBox resource group
   is deleted.

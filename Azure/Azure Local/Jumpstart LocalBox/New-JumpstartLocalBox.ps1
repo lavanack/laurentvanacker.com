@@ -118,7 +118,8 @@ param
     [string] $SubscriptionId = (Get-AzContext).Subscription.Id,
     # Parent directory for the upstream azure_arc clone.
     [string] $GitDir = "C:\Source Control\GitHub\Cloned repositories",
-    [switch] $AVD
+    [switch] $AVD,
+    [switch] $Spot
 )
 <#
 trap {
@@ -1145,7 +1146,7 @@ function New-JumpstartLocalBox {
             foreach ($CurrentAzureLocalInstanceLocation in $AzureLocalInstanceLocations) {
                 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureLocalInstanceLocation: $CurrentAzureLocalInstanceLocation"
                 # Use Spot pricing for the lab; the host remains subject to eviction.
-                $Result = New-JumpstartLocalBoxDeployment -Credential $Credential -azureLocalInstanceLocation $CurrentAzureLocalInstanceLocation -Location $CurrentLAWSupportedRegion -BicepFileDir $BicepFileDir -enableAzureSpotPricing $true -autoUpgradeClusterResource $true -vmSize $VMSize
+                $Result = New-JumpstartLocalBoxDeployment -Credential $Credential -azureLocalInstanceLocation $CurrentAzureLocalInstanceLocation -Location $CurrentLAWSupportedRegion -BicepFileDir $BicepFileDir -enableAzureSpotPricing $Spot.IsPresent -autoUpgradeClusterResource $true -vmSize $VMSize
                 if ($Result.Succeeded) {
                     Write-Host -Object "The Jumpstart LocalBox Deployment Succeeded !!!" -ForegroundColor Green
                     break
@@ -1191,7 +1192,7 @@ function New-JumpstartLocalBox {
             }
         }
         else {
-            Write-Warning -Message "No available Quota for '$VMSize' in the '$LAWSupportedRegion' Azure location. We will automatically try other locations ..."
+            Write-Warning -Message "No available Quota for '$VMSize' in the '$CurrentLAWSupportedRegion' Azure location. We will automatically try other locations ..."
         }
     }
 }
