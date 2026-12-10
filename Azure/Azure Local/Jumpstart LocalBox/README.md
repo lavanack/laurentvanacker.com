@@ -287,7 +287,8 @@ The script exposes seven optional top-level parameters:
 > registration and dependency checks. Omit the switch to use non-Spot pricing.
 > The coordinator must accept and forward the switch before the opt-in path is
 > usable. Script and coordinator help still describe Spot pricing as always
-> enabled; the deployment call no longer does so.
+> enabled, and the script-level help does not yet include a `.PARAMETER Spot`
+> topic even though the script exposes `-Spot`.
 
 You can omit either region parameter independently: the omitted parameter uses its
 automatic region list, while the supplied parameter restricts that side of the
@@ -554,8 +555,10 @@ organization's retention requirements.
   Verbose output can include SAS URLs; protect it and the transcript accordingly.
 - **Non-Spot pricing is now the default.** Do not assume previous Spot pricing
   applies when estimating costs. The new `-Spot` opt-in is currently blocked by
-  the coordinator parameter mismatch described above. If that path is corrected
-  and enabled, Spot capacity may be unavailable and the host VM may be evicted.
+  the coordinator parameter mismatch described above. Script-level help currently
+  omits a `.PARAMETER Spot` topic, so rely on this README and the script's
+  parameter block for current behavior. If that path is corrected and enabled,
+  Spot capacity may be unavailable and the host VM may be evicted.
 - **Resource providers are registered at subscription scope.** Provider
   registrations are not automatically undone when the LocalBox resource group
   is deleted.
