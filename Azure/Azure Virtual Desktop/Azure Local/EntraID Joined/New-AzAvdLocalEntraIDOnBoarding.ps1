@@ -388,11 +388,9 @@ else {
     }
     #>
 
-
     $StackHciClusterVMs = Get-AzStackHciClusterVM -ResourceGroupName $AzureLocalResourceGroup.ResourceGroupName -Verbose
     if ($StackHciClusterVMs) {
         $SelectedStackHciClusterVMs = $StackHciClusterVMs | Out-GridView -PassThru
-        $Credential = Get-Credential -Message "Guest OS administrator credentials" -UserName $env:USERNAME
         $SelectedStackHciClusterVMs | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -PooledHostPool $PooledHostPool -Verbose
 
         #region Grant VM sign-in access at resource group scope
