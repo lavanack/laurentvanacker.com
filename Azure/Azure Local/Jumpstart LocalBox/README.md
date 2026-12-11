@@ -288,11 +288,6 @@ the parameter is omitted: `australiaeast`, `southcentralus`, `eastus`,
 These are the values allowed by this copy of the script, not a guarantee of
 current service availability.
 
-> **Help caveat:** Script and coordinator help still describe Spot pricing as
-> always enabled and omit a `.PARAMETER Spot` topic. Both parameter blocks
-> accept `-Spot`; rely on this README and the parameter blocks for the current
-> opt-in behavior.
-
 Other Bicep settings, including automatic cluster upgrades, Bastion, and governance
 tags, are configured inside the helpers rather than exposed at the script entry
 point. Common PowerShell parameters such as `-Verbose` are also accepted.
@@ -725,12 +720,11 @@ the `New-JumpstartLocalBox` coordinator and the nested `Test-PwnedPassword`
 helper, have comment-based help with a synopsis, description, parameter topics,
 examples, inputs, and outputs. The help documents operational limitations,
 credential and clipboard side effects, quota units and failure cases, the AVD job
-and cleanup paths, and helper-level cluster selection. However, the Spot help
-and the gallery helper's cleanup description are out of date: use the behavior
-documented in this README and the implementation for those paths.
-The deployment helper documents its
-`Credential` parameter set as an alternative to separate administrator username
-and password parameters.
+and cleanup paths, and helper-level cluster selection. Script and coordinator
+help include the opt-in `Spot` parameter, and gallery-import help describes the
+cleanup-before-wait limitation and caller-managed cleanup examples. The deployment
+helper documents its `Credential` parameter set as an alternative to separate
+administrator username and password parameters.
 
 Read the script-level help without starting a deployment:
 
