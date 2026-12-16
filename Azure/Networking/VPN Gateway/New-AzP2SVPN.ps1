@@ -68,11 +68,9 @@ before use. Azure resources can incur charges.
 .LINK
 https://learn.microsoft.com/en-us/azure/vpn-gateway/vpn-gateway-howto-point-to-site-rm-ps
 #>
-#requires -Version 5 -Modules Az.Accounts, Az.Network, Az.Resources
+#requires -Version 5 -Modules Az.Accounts, Az.DnsResolver, Az.Network, Az.Resources
 
 #region function definitions
-
-
 <#
 .SYNOPSIS
 Generates and checks a random password.
@@ -541,6 +539,7 @@ function New-AzP2SVPN {
     $ANTResourceLocation = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/main/src/repository/resourcelocations.json
     $ResourceLocationShortNameHT = $ANTResourceLocation | Select-Object -Property name, shortName, @{Name = 'Location'; Expression = { $AzLocation[$_.name].Location } } | Where-Object -FilterScript { $_.Location } | Group-Object -Property Location -AsHashTable -AsString
     #endregion
+    #endregion
 
     #region Load resource abbreviations and name length limits
     $Result = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/refs/heads/main/src/repository/resourcetypes.json 
@@ -936,9 +935,7 @@ $ResourceGroupName = "rg-avd-ad-usc-002"
 $GatewaySubnetName = "GatewaySubnet"
 $VirtualNetwork = Get-AzVirtualNetwork -Name $VirtualNetworkName -ResourceGroupName $ResourceGroupName | Where-Object -FilterScript { $GatewaySubnetName -notin $_.Subnets.Name }
 $VirtualNetwork | Add-AzP2SVPN -DnsResolver -Connect -Verbose 
-
 #endregion
-
 
 <#
 #region Optional cleanup examples (destructive; review targets before running)
