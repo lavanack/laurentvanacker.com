@@ -19,6 +19,52 @@ of the Sample Code.
 
 
 #region function definitions
+<#
+.SYNOPSIS
+Adds Azure DNS Private Resolver resources to an existing virtual network.
+
+.DESCRIPTION
+Creates or reuses named inbound and outbound subnets, a DNS private resolver,
+its endpoints, a forwarding ruleset, and a ruleset link to the supplied network.
+Uses Azure Naming Tool metadata to derive resource names and inherits naming
+components from the network name when it matches the sample convention.
+
+Derives subnet ranges from the first two IPv4 octets of the network prefixes:
+x.y.254.0/28 for inbound and x.y.254.16/28 for outbound. Verify that these ranges
+belong to the network and do not overlap existing subnets before calling.
+
+.PARAMETER VirtualNetwork
+Specifies the existing PSVirtualNetwork object to modify. Accepts pipeline input
+by value, not by property name. Supply one virtual network per invocation.
+
+.EXAMPLE
+$vnet = Get-AzVirtualNetwork -Name 'vnet-p2s-vpn-eus2-001' -ResourceGroupName 'rg-p2s-vpn-eus2-001'
+$vnet | Add-AzDnsResolver -Verbose
+
+Provisions resolver resources and displays the inbound endpoint IP in verbose
+output. Configure client DNS separately.
+
+.INPUTS
+Microsoft.Azure.Commands.Network.Models.PSVirtualNetwork
+Accepts a virtual network object from Get-AzVirtualNetwork.
+
+.OUTPUTS
+Microsoft.Azure.PowerShell.Cmdlets.DnsResolver.Models.IDnsResolver
+Returns the created or existing DNS private resolver.
+
+.NOTES
+Requires Az.DnsResolver in addition to the script's required modules, an
+authenticated Azure context, and access to Azure Naming Tool metadata on GitHub.
+Existing resources are reused by name; their configuration is not reconciled.
+The sample does not validate subnet suitability or configure subnet delegation.
+
+Does not create forwarding rules, private DNS zones, or private DNS zone links,
+and does not change virtual network or VPN client DNS settings. Configure the
+required DNS zone links and client DNS servers separately.
+
+.LINK
+https://learn.microsoft.com/en-us/azure/dns/dns-private-resolver-overview
+#>
 function Add-AzDnsResolver {
     [CmdletBinding(PositionalBinding = $false)]
     param
@@ -27,21 +73,22 @@ function Add-AzDnsResolver {
         [Microsoft.Azure.Commands.Network.Models.PSVirtualNetwork] $VirtualNetwork
     )
 
-    #region Defining variables 
-    #region Building an Hashtable to get the shortname of every Azure location based on a JSON file on the Github repository of the Azure Naming Tool
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+    #region Resource naming
+    #region Map Azure locations to Azure Naming Tool abbreviations
     $AzLocation = Get-AzLocation | Select-Object -Property Location, DisplayName | Group-Object -Property DisplayName -AsHashTable -AsString
     $ANTResourceLocation = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/main/src/repository/resourcelocations.json
     $ResourceLocationShortNameHT = $ANTResourceLocation | Select-Object -Property name, shortName, @{Name = 'Location'; Expression = { $AzLocation[$_.name].Location } } | Where-Object -FilterScript { $_.Location } | Group-Object -Property Location -AsHashTable -AsString
     #endregion
 
-    #region Building an Hashtable to get the shortname of every Azure resource based on a JSON file on the Github repository of the Azure Naming Tool
+    #region Load resource abbreviations and name length limits
     $Result = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/refs/heads/main/src/repository/resourcetypes.json 
     $ResourceTypeShortNameHT = $Result | Where-Object -FilterScript { $_.property -in @('', 'Windows') } | Select-Object -Property resource, shortName, lengthMax | Group-Object -Property resource -AsHashTable -AsString
     #endregion
 
     #region Variables
 
-    #Naming convention based on https://github.com/mspnp/AzureNamingTool/blob/main/src/repository/resourcetypes.json
+    # Use Azure Naming Tool abbreviations consistently with the VPN helpers.
     $AzureVMNameMaxLength = $ResourceTypeShortNameHT["Compute/virtualMachines"].lengthMax
     $VirtualNetworkPrefix = $ResourceTypeShortNameHT["Network/virtualNetworks"].ShortName
     $VirtualMachinePrefix = $ResourceTypeShortNameHT["Compute/virtualMachines"].ShortName
@@ -58,14 +105,12 @@ function Add-AzDnsResolver {
     if ($VirtualNetworkName -match $("{0}-(?<Prefix>\w+)-(?<Environment>\w+)-(?<LocationShortName>\w+)-(?<Instance>\d+)" -f $VirtualNetworkPrefix)) {
         $Prefix = $Matches["Prefix"]
         $Environment = $Matches["Environment"]
-        #$LocationShortName = $Matches["LocationShortName"]
         $Instance = $Matches["Instance"]
         $DigitNumber = $Instance.Length
     } 
     else {
         $Prefix = "poc"
         $Environment = "test"
-        #$DigitNumber = 4
         $DigitNumber = $AzureVMNameMaxLength - ($VirtualMachinePrefix + $Prefix + $Environment + $LocationShortName).Length
         $Instance = Get-Random -Minimum 0 -Maximum $([long]([Math]::Pow(10, $DigitNumber)))
     }
@@ -81,7 +126,7 @@ function Add-AzDnsResolver {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$OutboundSubnetName: $OutboundSubnetName"
 
 
-    #Taking the 2 first tokens vNet adress prefix and adding a *.254.0/28 subnet mask for the subnet
+    # Assumes IPv4 address space containing both fixed /28 ranges; no overlap check is performed.
     $InboundSubnetPrefix = $VirtualNetwork.AddressSpace.AddressPrefixes -replace "(\d+)\.(\d+)\.(\d+)\.(\d+)/(\d+)", '$1.$2.254.0/28'
     $OutboundSubnetPrefix = $VirtualNetwork.AddressSpace.AddressPrefixes -replace "(\d+)\.(\d+)\.(\d+)\.(\d+)/(\d+)", '$1.$2.254.16/28'
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$InboundSubnetPrefix: $InboundSubnetPrefix"
@@ -102,26 +147,35 @@ function Add-AzDnsResolver {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RulesetName: $RulesetName"
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RulesetVnetLinkName: $RulesetVnetLinkName"
     #endregion
-    #ednregion
+    #endregion
 
     #region Subnet Setup
     $InboundSubnet  = $VirtualNetwork.Subnets | Where-Object -FilterScript { $_.Name -eq $InboundSubnetName }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$InboundSubnet: $($InboundSubnet | Out-String)"
     $OutboundSubnet = $VirtualNetwork.Subnets | Where-Object -FilterScript { $_.Name -eq $OutboundSubnetName }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$OutboundSubnet: $($OutboundSubnet | Out-String)"
 
     if (-not $InboundSubnet) {
         $InboundSubnet = Add-AzVirtualNetworkSubnetConfig -Name $InboundSubnetName -AddressPrefix $InboundSubnetPrefix -VirtualNetwork $VirtualNetwork
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$InboundSubnet: $($InboundSubnet | Out-String)"
         $VirtualNetwork = Set-AzVirtualNetwork -VirtualNetwork $VirtualNetwork
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VirtualNetwork: $($VirtualNetwork | Out-String)"
     }
 
     if (-not $OutboundSubnet) {
         $OutboundSubnet = Add-AzVirtualNetworkSubnetConfig -Name $OutboundSubnetName -AddressPrefix $OutboundSubnetPrefix -VirtualNetwork $VirtualNetwork
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$OutboundSubnet: $($OutboundSubnet | Out-String)"
         $VirtualNetwork = Set-AzVirtualNetwork -VirtualNetwork $VirtualNetwork
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VirtualNetwork: $($VirtualNetwork | Out-String)"
     }
 
-    # Refresh VNet/subnets
+    # Reload persisted subnet IDs before creating the resolver endpoints.
     $VirtualNetwork = Get-AzVirtualNetwork -Name $VirtualNetworkName -ResourceGroupName $ResourceGroupName
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VirtualNetwork: $($VirtualNetwork | Out-String)"
     $InboundSubnet  = $VirtualNetwork.Subnets | Where-Object -FilterScript { $_.Name -eq $InboundSubnetName }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$InboundSubnet: $($InboundSubnet | Out-String)"
     $OutboundSubnet = $VirtualNetwork.Subnets | Where-Object -FilterScript { $_.Name -eq $OutboundSubnetName }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$OutboundSubnet: $($OutboundSubnet | Out-String)"
     #endregion
 
     #region DNS Private Resolver
@@ -129,6 +183,7 @@ function Add-AzDnsResolver {
     if (-not $dnspr) {
         $dnspr = New-AzDnsResolver -Name $DnsResolverName -ResourceGroupName $ResourceGroupName -Location $Location -VirtualNetworkId $VirtualNetwork.Id
     }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$dnspr: $($dnspr | Out-String)"
     #endregion
 
     #region Inbound Endpoint
@@ -137,34 +192,42 @@ function Add-AzDnsResolver {
         $ipConfigIn = New-AzDnsResolverIPConfigurationObject -PrivateIPAllocationMethod Dynamic -SubnetId $InboundSubnet.Id
         $inEp = New-AzDnsResolverInboundEndpoint -DnsResolverName $DnsResolverName -Name $InboundEndpointName -ResourceGroupName $ResourceGroupName -Location $Location -IPConfiguration $ipConfigIn
     }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$inEp: $($inEp | Out-String)"
 
-    # Refresh to get the inbound IP 
+    # Reload the endpoint to obtain its dynamically allocated private IP address.
     $inEp = Get-AzDnsResolverInboundEndpoint -DnsResolverName $DnsResolverName -Name $InboundEndpointName -ResourceGroupName $ResourceGroupName
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$inEp: $($inEp | Out-String)"
     $InboundIp = $inEp.IPConfiguration[0].PrivateIPAddress
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$InboundIp: $($InboundIp | Out-String)"
     #endregion
 
-    #region Inbound Endpoint
+    #region Outbound Endpoint
     $outEp = Get-AzDnsResolverOutboundEndpoint -DnsResolverName $DnsResolverName -Name $OutboundEndpointName -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue
     if (-not $outEp) {
         $outEp = New-AzDnsResolverOutboundEndpoint -DnsResolverName $DnsResolverName -Name $OutboundEndpointName -ResourceGroupName $ResourceGroupName -Location $Location -SubnetId $OutboundSubnet.Id
     }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$outEp: $($outEp | Out-String)"
     #endregion
 
-    #region Fowarding Ruleset + Vnet Link
+    #region Forwarding ruleset and virtual network link
     $ruleset = Get-AzDnsForwardingRuleset -Name $RulesetName -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue
     if (-not $ruleset) {
         $ruleset = New-AzDnsForwardingRuleset -Name $RulesetName -ResourceGroupName $ResourceGroupName -Location $Location -DnsResolverOutboundEndpoint @(@{ Id = $outEp.Id })
     }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ruleset: $($ruleset | Out-String)"
 
     $link = Get-AzDnsForwardingRulesetVirtualNetworkLink -DnsForwardingRulesetName $RulesetName -Name $RulesetVnetLinkName -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue
 
     if (-not $link) {
         $link = New-AzDnsForwardingRulesetVirtualNetworkLink -DnsForwardingRulesetName $RulesetName -Name $RulesetVnetLinkName -ResourceGroupName $ResourceGroupName -VirtualNetworkId $VirtualNetwork.Id
     }
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$link: $($link | Out-String)"
     #endregion
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] 👉 Use the inbound IP ($InboundIp) as DNS server for your P2S clients (Azure VPN Client) and/or as Custom DNS for the VNets that must resolve the Private Endpoints."
+    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
 
+    return $dnspr
 }
 #endregion
 
@@ -177,15 +240,15 @@ $CurrentScript = $MyInvocation.MyCommand.Path
 $CurrentDir = Split-Path -Path $CurrentScript -Parent
 Set-Location -Path $CurrentDir
 
-#region Login to your Azure subscription.
+#region Sign in if an Azure access token is unavailable
 While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
 	Connect-AzAccount
 }
 #endregion
 
-#region Updating an existing Virtual Network by adding a P2S VPN Gateway
-#Taking a Virtual Network without a Gateway Subnet
-Get-AzVirtualNetwork -Name "vnet-poc-test-usc-001" | Select-Object -First 1 | Add-AzDnsResolver -Verbose
+#region Updating an existing Virtual Network by adding a DNS Resolver
+$VirtualNetworkName = "vnet-avd-avd-usc-002"
+$ResourceGroupName = "rg-avd-ad-usc-002"
+Get-AzVirtualNetwork -Name $VirtualNetworkName -ResourceGroupName $ResourceGroupName | Add-AzDnsResolver -Verbose
 #endregion
-
 #endregion
