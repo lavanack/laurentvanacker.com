@@ -17,7 +17,25 @@ of the Sample Code.
 #>
 #Requires -RunAsAdministrator
 
+<#
+.SYNOPSIS
+Sets the default wallpaper for users created from an Azure VM Image Builder image.
+.DESCRIPTION
+Run elevated during image customization. Downloads and converts the image to JPEG,
+then updates the Default User profile (not the build account or existing users).
+No wallpaper policy is enforced, so users can change their wallpaper after sign-in.
+.EXAMPLE
+.\Set-WallPaper.ps1 -WallpaperUrl 'https://contoso.com/wallpaper.png' -WallpaperStyle Fit
+#>
+[CmdletBinding()]
 param (
+    [ValidateScript({
+        $Uri = $null
+        if (-not [Uri]::TryCreate($_, [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
+            throw 'WallpaperUrl must be an absolute HTTPS URL.'
+        }
+        $true
+    })]
     [string] $WallpaperUrl = "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Azure-Image-Builder.png",
 
     [ValidateSet('Fill', 'Fit', 'Stretch', 'Tile', 'Center', 'Span')]
@@ -27,10 +45,17 @@ param (
 $ErrorActionPreference = 'Stop'
 
 $WallpaperDirectory = "$env:WinDir\Web\Wallpaper\Corporate"
-$WallpaperPath      = Join-Path $WallpaperDirectory 'Wallpaper.jpg'
-$DefaultUserHive    = "$env:SystemDrive\Users\Default\NTUSER.DAT"
-$RegistryHive       = 'HKU\AIB_DefaultUser'
-$RegistryPath       = 'Registry::HKEY_USERS\AIB_DefaultUser\Control Panel\Desktop'
+$WallpaperPath      = Join-Path -Path $WallpaperDirectory -ChildPath 'Wallpaper.jpg'
+$DefaultUserProfile = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name Default
+$DefaultUserHive    = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($DefaultUserProfile)) -ChildPath 'NTUSER.DAT'
+$OperationId        = [Guid]::NewGuid().ToString('N')
+$RegistryHive       = "HKU\AIB_DefaultUser_$OperationId"
+$RegistryPath       = "$RegistryHive\Control Panel\Desktop"
+$DownloadPath       = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.download"
+$ConvertedPath      = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.jpg"
+$RegExe             = Join-Path -Path $env:SystemRoot -ChildPath 'System32\reg.exe'
+$HiveLoaded         = $false
+$ConfigurationError = $null
 
 $Styles = @{
     Fill    = @{ WallpaperStyle = '10'; TileWallpaper = '0' }
@@ -41,31 +66,58 @@ $Styles = @{
     Span    = @{ WallpaperStyle = '22'; TileWallpaper = '0' }
 }
 
-# Create destination directory
-
-$null = New-Item -Path $WallpaperDirectory -ItemType Directory -Force
-
-# Download wallpaper
-
-$DownloadParams = @{
-    Uri             = $WallpaperUrl
-    OutFile         = $WallpaperPath
-    UseBasicParsing = $true
-}
-
-Invoke-WebRequest @DownloadParams
-
-# Load Default User registry hive
-
-& reg.exe load $RegistryHive $DefaultUserHive
-
-if ($LASTEXITCODE -ne 0) {
-    throw 'Unable to load Default User registry hive.'
+if (-not (Test-Path -LiteralPath $DefaultUserHive -PathType Leaf)) {
+    throw "Default User registry hive not found: $DefaultUserHive"
 }
 
 try {
+    $null = New-Item -Path $WallpaperDirectory -ItemType Directory -Force
 
-    $null = New-Item -Path $RegistryPath -Force
+    $DownloadParams = @{
+        Uri             = $WallpaperUrl
+        OutFile         = $DownloadPath
+        UseBasicParsing = $true
+        TimeoutSec      = 60
+        ErrorAction     = 'Stop'
+    }
+
+    $OriginalSecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = $OriginalSecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
+            try {
+                Invoke-WebRequest @DownloadParams
+                break
+            }
+            catch {
+                if ($Attempt -eq 3) {
+                    throw
+                }
+                Write-Warning -Message "Wallpaper download attempt $Attempt failed. Retrying in 5 seconds."
+                Start-Sleep -Seconds 5
+            }
+        }
+    }
+    finally {
+        [Net.ServicePointManager]::SecurityProtocol = $OriginalSecurityProtocol
+    }
+
+    # Decode before replacing the installed image; the URL need not end in an image extension.
+    Add-Type -AssemblyName System.Drawing
+    $Image = [System.Drawing.Image]::FromFile($DownloadPath)
+    try {
+        $Image.Save($ConvertedPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    }
+    finally {
+        $Image.Dispose()
+    }
+    Move-Item -LiteralPath $ConvertedPath -Destination $WallpaperPath -Force
+
+    & $RegExe load $RegistryHive $DefaultUserHive
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to load Default User registry hive (exit code $LASTEXITCODE)."
+    }
+    $HiveLoaded = $true
 
     $Properties = @{
         Wallpaper      = $WallpaperPath
@@ -74,30 +126,38 @@ try {
     }
 
     foreach ($Property in $Properties.GetEnumerator()) {
-
-        $RegistryParams = @{
-            Path         = $RegistryPath
-            Name         = $Property.Key
-            Value        = $Property.Value
-            PropertyType = 'String'
-            Force        = $true
+        # reg.exe closes its handles on exit, allowing the hive to be unloaded reliably.
+        & $RegExe add $RegistryPath /v $Property.Key /t REG_SZ /d $Property.Value /f
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to set Default User '$($Property.Key)' (exit code $LASTEXITCODE)."
         }
-
-        New-ItemProperty @RegistryParams | Out-Null
     }
-
-    Write-Output -InputObject "Wallpaper configured: $WallpaperPath"
-    Write-Output -InputObject "Wallpaper style: $WallpaperStyle"
-
+}
+catch {
+    $ConfigurationError = $_
+    throw
 }
 finally {
-
-    [GC]::Collect()
-    [GC]::WaitForPendingFinalizers()
-
-    & reg.exe unload $RegistryHive
-
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to unload Default User registry hive.'
+    try {
+        if ($HiveLoaded) {
+            & $RegExe unload $RegistryHive
+            if ($LASTEXITCODE -ne 0) {
+                $UnloadError = "Unable to unload Default User registry hive '$RegistryHive' (exit code $LASTEXITCODE)."
+                if ($ConfigurationError) {
+                    $UnloadError += " Original error: $($ConfigurationError.Exception.Message)"
+                }
+                throw $UnloadError
+            }
+        }
+    }
+    finally {
+        foreach ($TemporaryPath in @($DownloadPath, $ConvertedPath)) {
+            if (Test-Path -LiteralPath $TemporaryPath) {
+                Remove-Item -LiteralPath $TemporaryPath -Force
+            }
+        }
     }
 }
+
+Write-Output -InputObject "Wallpaper configured for new users: $WallpaperPath"
+Write-Output -InputObject "Wallpaper style: $WallpaperStyle"
