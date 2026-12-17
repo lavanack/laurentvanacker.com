@@ -155,7 +155,7 @@
                         "name": "Set Wallpaper",
                         "runElevated": true,
                         "runAsSystem": true,
-                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Set-Wallpaper.ps1"
+                        "scriptUri": "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Set-WallPaper.ps1"
                     },
                     {
                         "type": "WindowsUpdate",
