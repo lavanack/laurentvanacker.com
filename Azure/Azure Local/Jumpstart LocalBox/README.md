@@ -124,10 +124,11 @@ credentials and logical network established by the main script:
   resource group, including existing images, not only images imported by this run.
 - **Sample VMs:** One background job is started per successful image, using
   `Standard_D2s_v5`, the prompted administrator credentials, and the configured
-  LocalBox logical network. The coordinator waits for all VM jobs and receives
-  their results before returning. `-AVD` therefore does not make the overall
-  script fire-and-forget. The coordinator stores the VM job results internally
-  rather than returning them.
+  LocalBox logical network. The VM helper enables TPM and Secure Boot through
+  `EnableTpm=$true` and `SecureBootEnabled=$true`. The coordinator waits for all
+  VM jobs and receives their results before returning. `-AVD` therefore does not
+  make the overall script fire-and-forget. The coordinator stores the VM job
+  results internally rather than returning them.
 
 The meaning of `-AsAJob` depends on which helper is called:
 
@@ -260,6 +261,9 @@ documented by upstream Jumpstart:
   deploying to any other tenant.
 - The script defaults to creating resources without Azure Bastion and uses
   RDP/JIT access for the LocalBox client.
+- Sample VMs created with `-AVD` use `Standard_D2s_v5` and have both TPM
+  (`EnableTpm`) and Secure Boot (`SecureBootEnabled`) enabled in the VM creation
+  parameters.
 
 To restrict deployment attempts to specific supported regions, pass them when
 launching the script.
@@ -586,8 +590,9 @@ Get-AzStackHCIVMLogicalNetwork -ResourceGroupName $ResourceGroupName -Name 'loca
 - Confirm the logical network's settings match the lab, not just that its
   resource exists.
 - If you supplied `-AVD`, review image provisioning states and VM job errors,
-  verify the sample VMs are usable, and confirm temporary export disks have
-  been removed. The VMs still require separate AVD configuration.
+  verify the sample VMs are usable and have TPM and Secure Boot enabled,
+  and confirm temporary export disks have been removed. The VMs still require
+  separate AVD configuration.
 - Check the transcript for errors and warnings and confirm the resource-group
   lock exists. A successful Bicep deployment alone does not validate the later
   configuration stages.
@@ -682,6 +687,7 @@ The file defines helper functions for:
 - Importing Windows 11 AVD Marketplace and Compute Gallery images and creating
   Azure Local VMs for AVD scenarios (`New-AzLocalAVDVMImage`,
   `New-AzureLocalVMImageFromAzureComputeGalleryImage`, and `New-AzLocalAVDVM`).
+  The VM helper enables TPM and Secure Boot on each generated sample VM.
 
 These functions are defined in a script that also runs the full workflow at the
 end of the file. It is therefore **not a function-only module**: dot-sourcing
