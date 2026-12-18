@@ -21,15 +21,18 @@ of the Sample Code.
 Onboards Azure Local VMs to Microsoft Entra ID and an Azure Virtual Desktop host pool.
 
 .DESCRIPTION
-Discovers Azure Local VMs in resource groups matching the configured name pattern
-and lets you select VMs interactively. Enables the VM agent, installs the
-AADLoginForWindows extension, and installs the CloudDeviceExtension using a
-host pool registration token that expires after one day.
+Discovers Azure Local VMs in a selected resource group matching the configured
+name pattern and lets you select VMs interactively. Requests VM agent
+provisioning, installs the AADLoginForWindows extension, and installs the
+CloudDeviceExtension using a host pool registration token that expires after
+one day.
 
 Grants Virtual Machine User Login at the selected VMs' resource group scope to
-principals with the Desktop Virtualization User role on the host pool's application
-groups. This scope covers all VMs in each affected resource group, not just the
-selected VMs. Opens the host pool in the Azure portal to inspect session host status.
+principals found with the Desktop Virtualization User role on the queried host
+pools' application groups. These principals are collected before the host pool
+selection. Resource group scope covers other eligible VMs in each affected
+resource group, not just the selected VMs. Opens the selected host pool in the
+Azure portal for manual session host status inspection.
 
 .EXAMPLE
 PS> & '.\New-AzAvdLocalEntraIDOnBoarding.ps1' -Verbose
@@ -42,7 +45,8 @@ None. This script does not accept pipeline input.
 
 .OUTPUTS
 System.Object
-Extension operation results emitted by the onboarding commands.
+Connected-machine extension creation and retrieval results emitted by the
+onboarding commands. The script does not return a consolidated deployment result.
 
 .NOTES
 Sample code; review and test before use. Requires Windows PowerShell 5.1 or later
@@ -50,14 +54,22 @@ on Windows with Out-GridView, a browser, and the Az.Accounts, Az.Resources,
 Az.StackHCIVM, Az.ConnectedMachine, and Az.DesktopVirtualization modules.
 
 Authenticate with Connect-AzAccount and select the intended subscription with
-Set-AzContext before running. The target host pool and Azure Local VMs must already
-exist and meet the extensions' prerequisites. The signed-in identity needs
-permissions to update VMs, manage extensions and host pool registration information,
-read role assignments, and create role assignments at resource group scope.
+Set-AzContext before running; the script has no sign-in block. Review the
+resource group patterns in the main section, preferably using an exact host pool
+resource group name. The target host pool and Azure Local VMs must already exist
+and meet the extensions' prerequisites. The signed-in identity needs permissions
+to update VMs, manage extensions and host pool registration information, read
+role assignments, and create role assignments at resource group scope.
 
-The script changes the current location to its directory and prompts for guest
-administrator credentials, but does not currently use those credentials.
-It has no WhatIf mode and does not roll back changes if a later step fails.
+The script changes the current location to its directory. It does not prompt for
+guest credentials, verify Entra join, or wait for session hosts to become
+available. VM instance lookup failures are silently skipped. Role assignment
+retries suppress creation errors and have no timeout. The script has no WhatIf
+mode or rollback; review partial results and permissions before rerunning.
+Dot-sourcing it also executes the main workflow.
+
+.LINK
+https://learn.microsoft.com/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
 #>
 
 #requires -Version 5
@@ -74,8 +86,9 @@ function Get-AzStackHciClusterVM {
 
     .DESCRIPTION
     Queries Microsoft.HybridCompute machines in the current subscription and the
-    specified resource group. Filters for machines whose Kind is HCI, then queries
-    their Microsoft.AzureStackHCI virtual machine instances.
+    specified resource group using API version 2026-07-15. Filters for machines
+    whose Kind is HCI, then queries their Microsoft.AzureStackHCI virtual machine
+    instances using API version 2024-01-01.
     Machines whose VM instance query throws an error are silently omitted.
 
     .PARAMETER ResourceGroupName
@@ -93,6 +106,10 @@ function Get-AzStackHciClusterVM {
     System.Management.Automation.PSCustomObject
     Objects with Name, LocalVMName, ResourceGroupName, Location, CustomLocation,
     ProvisioningState, MachineId, and VMInstanceId properties.
+
+    .NOTES
+    An incomplete result can reflect a failed instance lookup rather than an
+    absent VM. Machine-list request failures are not handled by the lookup catch.
     #>
     [CmdletBinding(PositionalBinding = $false)]
     param
@@ -147,15 +164,19 @@ function Register-AzVMEntraIDJoin {
     Updates Azure Local VMs to provision the VM agent, then installs the aadlogin
     Arc extension using the Microsoft.Azure.ActiveDirectory publisher and the
     AADLoginForWindows extension type. Objects missing required properties are
-    skipped with a warning.
+    skipped with a warning. This requests operations but does not verify agent
+    readiness or completed Microsoft Entra join.
 
     .PARAMETER VM
     Azure Local VM objects with Name, Location, and ResourceGroupName note
-    properties, as returned by Get-AzStackHciClusterVM. Pipe one VM at a time.
+    properties plus at least one additional note property, as returned by
+    Get-AzStackHciClusterVM. Pipe one VM at a time; direct arrays are not
+    processed reliably because the commands use the whole VM parameter.
 
     .PARAMETER PassThru
     Emits the input VM after issuing the update and extension installation commands
-    so it can be piped to Add-AzVMAVDHybridExtension.
+    so it can be piped to Add-AzVMAVDHybridExtension. This is not a readiness
+    or success check.
 
     .EXAMPLE
     PS> Get-AzStackHciClusterVM -ResourceGroupName 'rg-az-local-demo' |
@@ -170,6 +191,11 @@ function Register-AzVMEntraIDJoin {
     .OUTPUTS
     System.Management.Automation.PSCustomObject
     Input VM objects when PassThru is specified; otherwise, no success output.
+
+    .NOTES
+    The current property comparison rejects an object containing exactly the
+    three required note properties. Nonterminating command errors can still
+    allow the input to be passed through.
     #>
     [CmdletBinding(PositionalBinding = $false)]
     param
@@ -182,7 +208,7 @@ function Register-AzVMEntraIDJoin {
     begin {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'" 
         $Settings = @{
-            # The sign-in extension requires the mdmId key even when no MDM ID is supplied.
+            # Supply an empty MDM ID to the sign-in extension.
             mdmId = ""   
         }
     }
@@ -257,7 +283,9 @@ function Add-AzVMAVDHybridExtension {
 
     .PARAMETER VM
     Azure Local VM objects with Name, Location, and ResourceGroupName note
-    properties. Pipe one VM at a time, optionally from Register-AzVMEntraIDJoin.
+    properties and at least one additional note property. Pipe one VM at a time,
+    optionally from Register-AzVMEntraIDJoin. Direct arrays can cause repeated
+    operations because the function loops over the array twice.
 
     .PARAMETER PooledHostPool
     Existing pooled Azure Virtual Desktop host pool returned by Get-AzWvdHostPool.
@@ -280,8 +308,11 @@ function Add-AzVMAVDHybridExtension {
     Results from creating and retrieving the connected machine extension.
 
     .NOTES
-    Creating registration information updates the host pool registration token.
-    Treat this token as a secret; it is supplied through protected extension settings.
+    Creating registration information updates the host pool registration token
+    for each processed pipeline item. Treat tokens as secrets; they are supplied
+    through protected extension settings. The property comparison rejects objects
+    containing exactly the three required note properties. Extension output or
+    opening the portal does not prove registration or guest readiness.
     #>
     [CmdletBinding(PositionalBinding = $false)]
     param
@@ -290,7 +321,7 @@ function Add-AzVMAVDHybridExtension {
         [ValidateScript({
                 $DifferenceObject = ($_.Psobject.Members | Where-Object -FilterScript { $_.MemberType -eq "NoteProperty" }).Name
                 $ReferenceObject = "Name", "Location", "ResourceGroupName"
-                # Require the note properties consumed by the extension commands.
+                # The comparison also requires at least one additional note property.
                 $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -eq "=>"
                 return $Succeeded
             })]
@@ -355,7 +386,7 @@ $AzureLocalResourceGroup = Get-AzResourceGroup -Name $AzureLocalResourceGroupNam
 $PooledHostPoolResourceGroupName = "rg-avdhp-np-ei-azlocal-demo-*"
 $PooledHostPoolResourceGroup = Get-AzResourceGroup -Name $PooledHostPoolResourceGroupName
 $PooledHostPool = Get-AzWvdHostPool -ResourceGroupName $PooledHostPoolResourceGroup.ResourceGroupName -ErrorAction Ignore
-# Reuse application group access principals for the VM sign-in role assignments below.
+# Collect principals before host pool selection; multiple pools can contribute assignments.
 $DesktopVirtualizationUserRoleAssignments = foreach ($ApplicationGroupReference in $PooledHostPool.ApplicationGroupReference) {
     $ApplicationGroup = $ApplicationGroupReference | Get-AzWvdApplicationGroup
     Get-AzRoleAssignment -Scope $ApplicationGroup.Id | Where-Object { $_.RoleDefinitionName -eq "Desktop Virtualization User" }
@@ -407,7 +438,7 @@ else {
                 }
                 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
 
-                # Retry until the role assignment is visible to subsequent reads.
+                # Retry without a timeout; suppressed creation errors can cause an indefinite wait.
                 while (-not(Get-AzRoleAssignment @Parameters)) {
                     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Assigning the '$($Parameters.RoleDefinitionName)' RBAC role to the '$($Parameters.ObjectId)' Identity on the '$($Parameters.ResourceGroupName)' ResourceGroup"
                     $RoleAssignment = New-AzRoleAssignment @Parameters -ErrorAction Ignore

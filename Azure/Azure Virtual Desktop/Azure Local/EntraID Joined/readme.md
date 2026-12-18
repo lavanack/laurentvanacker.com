@@ -32,7 +32,7 @@ The scripts do **not** deploy an Azure Local cluster, create VMs, install a gues
 | `Az.StackHCIVM` | Updating the Azure Local VM agent provisioning setting |
 | `Az.ConnectedMachine` | Installing and inspecting extensions on Arc-enabled machines |
 
-The setup script declares its five required modules using `#requires`. Onboarding does not enforce its module dependencies beyond the PowerShell version check; its `#-Modules` text is commented out.
+The setup script declares its five required modules using `#requires`. Onboarding does not enforce its module dependencies beyond the PowerShell version check.
 
 The setup workstation needs HTTPS access to Azure and the Azure Naming Tool JSON files hosted on `raw.githubusercontent.com`. Resource prefixes and region abbreviations are downloaded at runtime.
 
@@ -125,7 +125,7 @@ The script:
 | Configured Entra group | Desktop Virtualization User | Desktop application group |
 | Configured Entra group | Virtual Machine User Login | Newly created VM resource group |
 
-If the Entra group is missing, the desktop application group assignment falls back to the signed-in user, but the final VM login assignment still requires the group. Create or correct the group before running.
+If the Entra group is missing, the desktop application group assignment attempts to look up the signed-in user, but the final VM login assignment has no equivalent fallback. Create or correct the group before running.
 
 Record the actual resource group and host pool names. The main code stores the returned **pooled** host pool in a variable named `$PersonalHostPool`; the variable name does not change the host pool type.
 
@@ -142,13 +142,12 @@ The script:
 1. Locates the host pool and collects principals assigned `Desktop Virtualization User` on its referenced application groups.
 2. Discovers Azure Local VMs in the chosen Azure Local resource group. If several Azure Local resource groups match, it prompts you to select one.
 3. Opens `Out-GridView` for VM selection. Select only the VMs intended for this host pool.
-4. Prompts for guest OS administrator credentials. **The current implementation stores but never uses these credentials.**
-5. Sets `ProvisionVMAgent = $true` through `Update-AzStackHCIVMVirtualMachine`.
-6. Installs the `aadlogin` connected-machine extension using publisher `Microsoft.Azure.ActiveDirectory`, type `AADLoginForWindows`, and an empty `mdmId` setting.
-7. Generates a host pool registration token valid for one day for each VM processed.
-8. Installs `Microsoft.AzureVirtualDesktop.CloudDeviceExtension`, with publisher `Microsoft.AzureVirtualDesktop`, type `CloudDeviceExtension`, `isCloudDevice = $false`, and the registration token in protected settings.
-9. Displays the CloudDevice extension and opens the host pool in the Azure portal.
-10. Assigns `Virtual Machine User Login` to the discovered desktop principals on each selected VM's resource group.
+4. Sets `ProvisionVMAgent = $true` through `Update-AzStackHCIVMVirtualMachine`. It does not prompt for guest OS administrator credentials.
+5. Installs the `aadlogin` connected-machine extension using publisher `Microsoft.Azure.ActiveDirectory`, type `AADLoginForWindows`, and an empty `mdmId` setting.
+6. Generates a host pool registration token valid for one day for each VM processed.
+7. Installs `Microsoft.AzureVirtualDesktop.CloudDeviceExtension`, with publisher `Microsoft.AzureVirtualDesktop`, type `CloudDeviceExtension`, `isCloudDevice = $false`, and the registration token in protected settings.
+8. Displays the CloudDevice extension and opens the host pool in the Azure portal.
+9. Assigns `Virtual Machine User Login` to the discovered desktop principals on each selected VM's resource group.
 
 The `isCloudDevice = $false` value describes the sample as written; do not infer guest join state from that extension setting alone.
 
@@ -188,6 +187,7 @@ Opening the Azure portal or returning an extension object is not proof of succes
 - **No readiness polling:** Onboarding does not explicitly wait for agent readiness or verify Entra join completion before proceeding to AVD registration. Inspect provisioning status and guest state if registration fails.
 - **Reruns are not a reconciliation workflow:** Setup creates another randomly named deployment. Onboarding issues VM updates, extension deployment requests, and new registration tokens again; review partial results before rerunning.
 - **Interactive pipeline behavior:** Run onboarding through its existing VM-selection pipeline. Its helper functions contain array-handling/nested-loop limitations and should not be assumed to support direct batch-array calls reliably.
+- **VM object validation:** Both onboarding helpers require `Name`, `Location`, and `ResourceGroupName` note properties and, due to the current comparison, at least one additional note property. Discovery results include additional properties; an object containing exactly the three required properties is rejected.
 - **Resource group mismatch:** Setup grants the host pool identity `Reader` only on its newly created VM resource group. Onboarding does not extend that grant to the existing Azure Local VM resource group. Review any permissions required by your actual topology separately.
 
 ## Cleanup and costs

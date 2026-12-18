@@ -27,8 +27,9 @@ in the current subscription.
 
 Creates separate host pool and VM resource groups, a pooled host pool with a
 system-assigned managed identity, a desktop application group, an AVD workspace,
-and a Log Analytics workspace. Configures diagnostics and role assignments.
-Does not create, join, or onboard session host VMs.
+and a Log Analytics workspace. Configures diagnostic logs and role assignments.
+Does not create, join, or onboard session host VMs. The VM resource group is
+newly created; existing Azure Local VMs are not moved into it.
 
 .EXAMPLE
 PS> & '.\New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1'
@@ -57,14 +58,17 @@ Select the intended subscription with Set-AzContext after signing in with
 Connect-AzAccount. The script otherwise uses the current Azure context.
 Use an interactive user identity with permissions to register resource providers,
 create the resources, read Entra ID groups and users, and create role assignments
-at the affected scopes. The configured Entra ID group must already exist for the
-VM sign-in role assignment to succeed.
+at the affected scopes. The configured Entra ID group should already exist for the VM sign-in role
+assignment. If no group is found, the desktop-access assignment attempts a
+signed-in user lookup, but the VM sign-in assignment has no equivalent fallback.
 
 Requires HTTPS access to Azure and raw.githubusercontent.com for Azure Naming Tool
 metadata. Changes the current location to the script directory. Each run generates
 new resource names and can incur Azure charges, including Log Analytics charges.
-There is no WhatIf mode or automatic rollback. Role assignment retries have no
-timeout, so persistent permission or lookup failures can leave the script waiting.
+There is no WhatIf mode or automatic rollback. Role assignment retries suppress
+creation errors and have no timeout, so persistent permission or lookup failures
+can leave the script waiting. Dot-sourcing the script also executes its main
+workflow.
 
 .LINK
 https://learn.microsoft.com/en-us/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
@@ -83,7 +87,9 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     three-digit suffix. Creates host pool and VM resource groups, a pooled host
     pool using breadth-first load balancing and Microsoft Entra authentication,
     a desktop application group, an AVD workspace, and a Log Analytics workspace.
-    Sends all diagnostic log categories for the AVD resources to Log Analytics.
+    Sends the allLogs diagnostic category group for the host pool, application
+    group, and AVD workspace to Log Analytics. Enables Entra RDP authentication
+    and disables COM port, location, printer, drive, and USB device redirection.
 
     Grants Desktop Virtualization Contributor to the signed-in user on the host
     pool resource group and Reader to the host pool's managed identity on the VM
@@ -98,8 +104,8 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
     .PARAMETER EntraIDGroupName
     Display name of an existing Entra ID group to receive desktop access and VM
     sign-in permissions. Defaults to AVD Users. Use a uniquely named group.
-    If no group is found, only the application group assignment falls back to the
-    signed-in user; the later VM sign-in assignment still requires the group.
+    If no group is found, the application group assignment attempts to look up
+    the signed-in user; the later VM sign-in assignment has no such fallback.
 
     .EXAMPLE
     PS> New-AzAvdLocalEntraIDPooledHostPoolSetup -Location 'centralus' -EntraIDGroupName 'AVD Users' -Verbose
@@ -117,8 +123,10 @@ function New-AzAvdLocalEntraIDPooledHostPoolSetup {
 
     .NOTES
     Enables Start VM on Connect and a system-assigned host pool identity, but does
-    not deploy VMs or configure any additional prerequisites for those features.
-    Host pool registration information expires after one day.
+    not deploy VMs or configure all prerequisites or permissions for that feature.
+    Reader is assigned only on the newly created VM resource group, not on other
+    groups containing existing Azure Local VMs. The host pool registration
+    expiration is set to one day.
     Each invocation creates a new environment rather than updating an existing one.
     Role assignment retries have no timeout, and failures do not roll back resources.
     #>
