@@ -2370,6 +2370,8 @@ function New-AzLocalAVDVM {
         OSType                 = "Windows"
         ProvisionVMAgent       = $true
         ProvisionVMConfigAgent = $true
+        EnableTpm              = $true
+        SecureBootEnabled      = $true
     }
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)"
     $VM = New-AzStackHCIVMVirtualMachine @Parameters        
