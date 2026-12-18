@@ -30,39 +30,46 @@ No wallpaper policy is enforced, so users can change their wallpaper after sign-
 [CmdletBinding()]
 param (
     [ValidateScript({
-        $Uri = $null
-        if (-not [Uri]::TryCreate($_, [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
-            throw 'WallpaperUrl must be an absolute HTTPS URL.'
-        }
-        $true
-    })]
+            $Uri = $null
+            if (-not [Uri]::TryCreate($_, [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
+                throw 'WallpaperUrl must be an absolute HTTPS URL.'
+            }
+            $true
+        })]
     [string] $WallpaperUrl = "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20VM%20Image%20Builder/Azure-Image-Builder.png",
 
     [ValidateSet('Fill', 'Fit', 'Stretch', 'Tile', 'Center', 'Span')]
     [string] $WallpaperStyle = 'Fill'
 )
 
+Clear-Host
+
+$CurrentScript = $MyInvocation.MyCommand.Path
+#Getting the current directory (where this script file resides)
+$CurrentDir = Split-Path -Path $CurrentScript -Parent
+$TranscriptFile = $CurrentScript -replace ".ps1$", "_$("{0:yyyyMMddHHmmss}" -f (Get-Date)).txt"
+Start-Transcript -Path $TranscriptFile -IncludeInvocationHeader
 $ErrorActionPreference = 'Stop'
 
 $WallpaperDirectory = "$env:WinDir\Web\Wallpaper\Corporate"
-$WallpaperPath      = Join-Path -Path $WallpaperDirectory -ChildPath 'Wallpaper.jpg'
+$WallpaperPath = Join-Path -Path $WallpaperDirectory -ChildPath 'Wallpaper.jpg'
 $DefaultUserProfile = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name Default
-$DefaultUserHive    = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($DefaultUserProfile)) -ChildPath 'NTUSER.DAT'
-$OperationId        = [Guid]::NewGuid().ToString('N')
-$RegistryHive       = "HKU\AIB_DefaultUser_$OperationId"
-$RegistryPath       = "$RegistryHive\Control Panel\Desktop"
-$DownloadPath       = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.download"
-$ConvertedPath      = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.jpg"
-$RegExe             = Join-Path -Path $env:SystemRoot -ChildPath 'System32\reg.exe'
-$HiveLoaded         = $false
+$DefaultUserHive = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($DefaultUserProfile)) -ChildPath 'NTUSER.DAT'
+$OperationId = [Guid]::NewGuid().ToString('N')
+$RegistryHive = "HKU\AIB_DefaultUser_$OperationId"
+$RegistryPath = "$RegistryHive\Control Panel\Desktop"
+$DownloadPath = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.download"
+$ConvertedPath = Join-Path -Path $WallpaperDirectory -ChildPath "$OperationId.jpg"
+$RegExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\reg.exe'
+$HiveLoaded = $false
 $ConfigurationError = $null
 
 $Styles = @{
     Fill    = @{ WallpaperStyle = '10'; TileWallpaper = '0' }
-    Fit     = @{ WallpaperStyle = '6';  TileWallpaper = '0' }
-    Stretch = @{ WallpaperStyle = '2';  TileWallpaper = '0' }
-    Tile    = @{ WallpaperStyle = '0';  TileWallpaper = '1' }
-    Center  = @{ WallpaperStyle = '0';  TileWallpaper = '0' }
+    Fit     = @{ WallpaperStyle = '6'; TileWallpaper = '0' }
+    Stretch = @{ WallpaperStyle = '2'; TileWallpaper = '0' }
+    Tile    = @{ WallpaperStyle = '0'; TileWallpaper = '1' }
+    Center  = @{ WallpaperStyle = '0'; TileWallpaper = '0' }
     Span    = @{ WallpaperStyle = '22'; TileWallpaper = '0' }
 }
 
@@ -161,3 +168,5 @@ finally {
 
 Write-Output -InputObject "Wallpaper configured for new users: $WallpaperPath"
 Write-Output -InputObject "Wallpaper style: $WallpaperStyle"
+
+Stop-Transcript
