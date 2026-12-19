@@ -28,6 +28,7 @@ $CurrentScript = $MyInvocation.MyCommand.Path
 $CurrentDir = Split-Path -Path $CurrentScript -Parent
 Set-Location -Path $CurrentDir
 
+<#
 #region Installing Hyper-V
 if ((Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State -ne 'Enabled') {
     Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart
@@ -39,7 +40,7 @@ $HyperVPath = "$env:SystemDrive\Virtual Machines\Hyper-V"
 $null = New-Item -Path $HyperVPath -ItemType Directory -Force
 Set-VMHost -VirtualHardDiskPath $HyperVPath -VirtualMachinePath $HyperVPath
 #endregion
-
+#>
 
 #region Disabling IP V6
 #Disable-NetAdapterBinding -Name "*" -ComponentID ms_tcpip6
@@ -53,7 +54,7 @@ Add-LocalGroupMember -Group "Administrators" -Member $LocalAdminUser
 
 #region Folder Setup
 $null = New-Item -Path "$env:SystemDrive\Temp" -ItemType Directory -Force
-[Environment]::SetEnvironmentVariable("PATH", "$env:Path;$env:SystemDrive\LabSources\Tools\SysInternals;$env:SystemDrive\Tools;", "Machine")
+[Environment]::SetEnvironmentVariable("PATH", "$env:Path;$env:SystemDrive\Tools\SysInternals;$env:SystemDrive\Tools;", "Machine")
 #endregion
 
 <#
@@ -68,27 +69,27 @@ $SchemeId = $Result.Matches.Captures[0].Groups["guid"].Value.Trim()
 #region WinGet
 winget upgrade --all --silent --accept-package-agreements --accept-source-agreements --scope machine --force
 
-winget install --exact --id=Intel.IntelDriverAndSupportAssistant
-winget install "Lenovo Vantage" --accept-package-agreements --accept-source-agreements --scope machine
-winget install "NVIDIA Control Panel" --accept-package-agreements --accept-source-agreements --scope machine
-winget install "Portail d'entreprise" --accept-package-agreements --accept-source-agreements --scope machine
-winget install "Power BI Desktop" --accept-package-agreements --accept-source-agreements --scope machine
-winget install "Microsoft Whiteboard" --accept-package-agreements --accept-source-agreements --scope machine
-winget install "Microsoft 365 Copilot" --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Microsoft.WindowsTerminal
+#winget install --exact --id=Intel.IntelDriverAndSupportAssistant
+#winget install "Lenovo Vantage" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install "NVIDIA Control Panel" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install "Portail d'entreprise" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install "Power BI Desktop" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install "Microsoft Whiteboard" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install "Microsoft 365 Copilot" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=Microsoft.WindowsTerminal
 
-winget install --exact --id=Microsoft.Sysinternals.Suite --location "C:\LabSources\Tools\SysInternals" --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Microsoft.Office --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Microsoft.Teams --accept-package-agreements --accept-source-agreements --scope machine
+winget install --exact --id=Microsoft.Sysinternals.Suite --location "env:OneDriveCommercial\Tools\SysInternals" --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=Microsoft.Office --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=Microsoft.Teams --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Mozilla.Firefox --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Mozilla.Thunderbird --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Notepad++.Notepad++ --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=Notepad++.Notepad++ --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.PowerToys --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=VideoLAN.VLC --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=RARLab.WinRAR --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Bitwarden.Bitwarden --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Foxit.FoxitReader --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=WiresharkFoundation.Wireshark --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=WiresharkFoundation.Wireshark --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.VisualStudioCode.Insiders --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Synology.SurveillanceStationClient --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Synology.CloudStationDrive --accept-package-agreements --accept-source-agreements --scope machine 
@@ -98,14 +99,14 @@ winget install --exact --id=Brother.iPrintScan --accept-package-agreements --acc
 winget install --exact --id=Microsoft.PowerShell --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Azure.StorageExplorer --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=GitHub.cli --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id GitHub.CopilotApp --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id GitHub.CopilotApp --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.WindowsApp --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Logitech.GHUB --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=WinDirStat.WinDirStat --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Azure.AZCopy.10 --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Bicep --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.AzureCLI --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Hashicorp.Terraform --accept-package-agreements --accept-source-agreements --scope machine
+#winget install --exact --id=Hashicorp.Terraform --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.Azure.FunctionsCoreTools
 #winget install --exact --id=Microsoft.VisualStudioCode
 
@@ -119,9 +120,7 @@ git lfs install
 git config --system core.longpaths true
 
 #region Repo cloning
-C:\LabSources\Tools\SysInternals\junction.exe -accepteula "C:\Source Control", "$env:OneDriveCommercial\Source Control"
-C:\LabSources\Tools\SysInternals\junction.exe -accepteula "C:\laurentvanacker.com", "$env:OneDriveCommercial\Source Control\GitHub\laurentvanacker.com"
-C:\LabSources\Tools\SysInternals\junction.exe -accepteula "C:\Tools", "$env:OneDriveCommercial\Tools"
+& "$env:OneDriveCommercial\Tools\SysInternals\junction.exe" -accepteula "C:\Tools", "$env:OneDriveCommercial\Tools"
 <#
 Push-Location -Path "$env:SystemDrive\Source Control\GitHub"
 git clone https://github.com/lavanack/laurentvanacker.com.git
@@ -140,11 +139,12 @@ winget install "Prime Video for Windows" --accept-package-agreements --accept-so
 #endregion
 #endregion
 
-
+<#
 #region Terraform Tools
 winget install --exact --id=AquaSecurity.Trivy --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=TerraformLinters.tflint --accept-package-agreements --accept-source-agreements --scope machine
 #endregion
+#>
 
 #region Other Ways
 <#
@@ -179,8 +179,9 @@ Invoke-Expression -Command "& { $(Invoke-RestMethod https://raw.githubuserconten
 #Releasing Execution Policy
 Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy Unrestricted -Force
 Set-PSRepository  -Name PSGallery -InstallationPolicy Trusted
-Install-Module -Name AutomatedLab, Az, Az.ImageBuilder, Microsoft.Graph, PowerShellGet -Scope AllUsers -AllowClobber -SkipPublisherCheck -Verbose
+Install-Module -Name Az, Az.ImageBuilder, Microsoft.Graph, PowerShellGet -Scope AllUsers -AllowClobber -SkipPublisherCheck -Verbose
 
+<#
 #region AutomatedLab 
 #  Disable (which is already the default) and in addition skip dialog
 [Environment]::SetEnvironmentVariable('AUTOMATEDLAB_TELEMETRY_OPTIN', 'false', 'Machine')
@@ -190,6 +191,7 @@ $env:AUTOMATEDLAB_TELEMETRY_OPTIN = 'false'
 Enable-LabHostRemoting -Force
 New-LabSourcesFolder -DriveLetter $env:SystemDrive
 #endregion
+#>
 #endregion
 
 #region Other applications
