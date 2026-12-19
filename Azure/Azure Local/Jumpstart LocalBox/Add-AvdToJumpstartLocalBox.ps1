@@ -146,7 +146,6 @@ $ResourceGroupName = $Result.ResourceGroupName
 $LogicalNetworkName = "localbox-vm-lnet-vlan200"
 $LogicalNetwork = Get-AzStackHCIVMLogicalNetwork -ResourceGroupName $Result.ResourceGroupName -Name $LogicalNetworkName -ErrorAction Ignore
 $Credential = Get-Credential -Message "Enter the required credentials" -UserName $env:USERNAME
-$ClusterName = "localboxcluster"
 $SubscriptionId = (Get-AzContext).Subscription.Id
 #endregion
 
