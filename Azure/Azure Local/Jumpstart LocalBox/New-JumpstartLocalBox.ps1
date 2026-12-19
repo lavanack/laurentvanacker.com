@@ -2305,6 +2305,7 @@ function New-AzLocalAVDVM {
         [Parameter(Mandatory = $True)]
         [ValidateNotNullOrEmpty()]
         [PSCredential] $Credential,
+        [Parameter(Mandatory = $True)]
         [ValidateNotNullOrEmpty()]
         [Microsoft.Azure.PowerShell.Cmdlets.StackHCIVM.Models.MarketplaceGalleryImages] $Image,
         [Parameter(Mandatory = $true)]
