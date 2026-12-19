@@ -18,27 +18,35 @@ of the Sample Code.
 
 <#
 .SYNOPSIS
-Onboards Azure Local VMs to Microsoft Entra ID and an Azure Virtual Desktop host pool.
+Onboards selected Azure Local VMs to Microsoft Entra ID and Azure Virtual Desktop.
 
 .DESCRIPTION
-Discovers Azure Local VMs in a selected resource group matching the configured
-name pattern and lets you select VMs interactively. Requests VM agent
-provisioning, installs the AADLoginForWindows extension, and installs the
-CloudDeviceExtension using a host pool registration token that expires after
-one day.
+This interactive sample discovers Arc-enabled Azure Local virtual machines,
+prompts you to select a machine resource group and session hosts, and requests
+the Azure operations needed to onboard them.
 
-Grants Virtual Machine User Login at the selected VMs' resource group scope to
-principals found with the Desktop Virtualization User role on the queried host
-pools' application groups. These principals are collected before the host pool
-selection. Resource group scope covers other eligible VMs in each affected
-resource group, not just the selected VMs. Opens the selected host pool in the
-Azure portal for manual session host status inspection.
+For each selected VM, the script:
+- Updates the Azure Stack HCI VM resource to provision its VM agent.
+- Installs the Microsoft Entra AADLoginForWindows Arc extension.
+- Creates an Azure Virtual Desktop registration token valid for one day.
+- Installs the Azure Virtual Desktop CloudDeviceExtension on the VM.
+- Opens the selected host pool in the Azure portal for status inspection.
+
+The script also assigns Virtual Machine User Login at the resource group scope
+for principals that currently have Desktop Virtualization User on application
+groups referenced by the discovered host pools. It collects those principals
+before interactively selecting a host pool.
+
+The script does not create Azure Local resources, create a guest operating
+system, configure networking or storage, verify Microsoft Entra join, wait for
+the VM agent, or confirm that session hosts become available.
 
 .EXAMPLE
 PS> & '.\New-AzAvdLocalEntraIDOnBoarding.ps1' -Verbose
 
-Runs interactive VM selection and onboarding in the current Azure context, with
-diagnostic output. Review the resource group name patterns in the script first.
+Runs the interactive workflow in the current Azure context with diagnostic
+output. Replace the sample resource group name patterns in the main section
+before running the script in a real environment.
 
 .INPUTS
 None. This script does not accept pipeline input.
@@ -49,24 +57,27 @@ Connected-machine extension creation and retrieval results emitted by the
 onboarding commands. The script does not return a consolidated deployment result.
 
 .NOTES
-Sample code; review and test before use. Requires Windows PowerShell 5.1 or later
-on Windows with Out-GridView, a browser, and the Az.Accounts, Az.Resources,
-Az.StackHCIVM, Az.ConnectedMachine, and Az.DesktopVirtualization modules.
+This is sample code for lab use, not a production deployment or reconciliation
+tool. It requires Windows PowerShell 5.1 or later, Out-GridView, a browser,
+and the Az.Accounts, Az.Resources, Az.StackHCIVM, Az.ConnectedMachine, and
+Az.DesktopVirtualization modules.
 
 Authenticate with Connect-AzAccount and select the intended subscription with
-Set-AzContext before running; the script has no sign-in block. Review the
-resource group patterns in the main section, preferably using an exact host pool
-resource group name. The target host pool and Azure Local VMs must already exist
-and meet the extensions' prerequisites. The signed-in identity needs permissions
-to update VMs, manage extensions and host pool registration information, read
-role assignments, and create role assignments at resource group scope.
+Set-AzContext before running. The script has no sign-in or subscription-switch
+block. Review the resource group patterns in the main section and, for the host
+pool, use an exact resource group name when possible.
 
-The script changes the current location to its directory. It does not prompt for
-guest credentials, verify Entra join, or wait for session hosts to become
-available. VM instance lookup failures are silently skipped. Role assignment
-retries suppress creation errors and have no timeout. The script has no WhatIf
-mode or rollback; review partial results and permissions before rerunning.
-Dot-sourcing it also executes the main workflow.
+The target host pool and Azure Local VMs must already exist and meet Microsoft
+platform and guest prerequisites. The signed-in identity needs permissions to
+update Azure Local VM resources, manage connected-machine extensions and host
+pool registration information, read role assignments, and create resource
+group-scoped role assignments.
+
+The script changes the current location to the script directory and has no
+WhatIf mode or rollback. VM instance lookup failures are silently skipped.
+Role assignment retries suppress creation errors and have no timeout. Running
+the script again can replace registration tokens and repeat extension operations.
+Dot-sourcing the file also executes the main workflow.
 
 .LINK
 https://learn.microsoft.com/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
@@ -287,14 +298,14 @@ function Add-AzVMAVDHybridExtension {
     optionally from Register-AzVMEntraIDJoin. Direct arrays can cause repeated
     operations because the function loops over the array twice.
 
-    .PARAMETER PooledHostPool
+    .PARAMETER HostPool
     Existing pooled Azure Virtual Desktop host pool returned by Get-AzWvdHostPool.
     Its Name and ResourceGroupName identify where registration information is created.
 
     .EXAMPLE
     PS> $HostPool = Get-AzWvdHostPool -ResourceGroupName 'rg-avd-demo' -Name 'hp-demo'
     PS> Get-AzStackHciClusterVM -ResourceGroupName 'rg-az-local-demo' |
-    >> Add-AzVMAVDHybridExtension -PooledHostPool $HostPool -Verbose
+    >> Add-AzVMAVDHybridExtension -HostPool $HostPool -Verbose
 
     Installs the AVD extension and opens the host pool for status inspection.
     The VMs must already satisfy the sign-in and VM agent prerequisites.
@@ -327,7 +338,7 @@ function Add-AzVMAVDHybridExtension {
             })]
         [PSCustomObject[]] $VM,
         [Parameter(Mandatory = $True)]
-        [Microsoft.Azure.PowerShell.Cmdlets.DesktopVirtualization.Models.HostPool] $PooledHostPool
+        [Microsoft.Azure.PowerShell.Cmdlets.DesktopVirtualization.Models.HostPool] $HostPool
     )
 
     begin {
@@ -347,7 +358,7 @@ function Add-AzVMAVDHybridExtension {
 
             #region Create a host pool registration token valid for one day
             $ExpiresUtc = (Get-Date).ToUniversalTime().AddDays(1).ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ")
-            $RegistrationInfo = New-AzWvdRegistrationInfo -ResourceGroupName $PooledHostPool.ResourceGroupName -HostPoolName $PooledHostPool.Name -ExpirationTime $ExpiresUtc
+            $RegistrationInfo = New-AzWvdRegistrationInfo -ResourceGroupName $HostPool.ResourceGroupName -HostPoolName $HostPool.Name -ExpirationTime $ExpiresUtc
             $RegistrationToken = $RegistrationInfo.Token
             #endregion
 
@@ -363,7 +374,7 @@ function Add-AzVMAVDHybridExtension {
             }
             #region Open the host pool for manual session host status inspection
             $subscriptionId = (Get-AzContext).Subscription.Id
-            Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $PooledHostPool.ResourceGroupName, $PooledHostPool.Name)
+            Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $HostPool.ResourceGroupName, $HostPool.Name)
             #endregion 
             #endregion
         }
@@ -383,11 +394,11 @@ $CurrentDir = Split-Path -Path $CurrentScript -Parent
 Set-Location -Path $CurrentDir
 $AzureLocalResourceGroupName = "rg-az-local-*"
 $AzureLocalResourceGroup = Get-AzResourceGroup -Name $AzureLocalResourceGroupName
-$PooledHostPoolResourceGroupName = "rg-avdhp-np-ei-azlocal-demo-*"
-$PooledHostPoolResourceGroup = Get-AzResourceGroup -Name $PooledHostPoolResourceGroupName
-$PooledHostPool = Get-AzWvdHostPool -ResourceGroupName $PooledHostPoolResourceGroup.ResourceGroupName -ErrorAction Ignore
+$HostPoolResourceGroupName = "rg-avdhp-*-ei-azlocal-demo-*"
+$HostPoolResourceGroup = Get-AzResourceGroup -Name $HostPoolResourceGroupName
+$HostPool = Get-AzWvdHostPool -ResourceGroupName $HostPoolResourceGroup.ResourceGroupName -ErrorAction Ignore
 # Collect principals before host pool selection; multiple pools can contribute assignments.
-$DesktopVirtualizationUserRoleAssignments = foreach ($ApplicationGroupReference in $PooledHostPool.ApplicationGroupReference) {
+$DesktopVirtualizationUserRoleAssignments = foreach ($ApplicationGroupReference in $HostPool.ApplicationGroupReference) {
     $ApplicationGroup = $ApplicationGroupReference | Get-AzWvdApplicationGroup
     Get-AzRoleAssignment -Scope $ApplicationGroup.Id | Where-Object { $_.RoleDefinitionName -eq "Desktop Virtualization User" }
 }
@@ -396,18 +407,18 @@ Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocat
 if (-not($AzureLocalResourceGroup)) {
     Write-Warning -Message "No '$AzureLocalResourceGroupName' ResourceGroup found"
 }
-elseif (-not($PooledHostPoolResourceGroupName)) {
-    Write-Warning -Message "No '$PooledHostPoolResourceGroupName' ResourceGroup found"
+elseif (-not($HostPoolResourceGroupName)) {
+    Write-Warning -Message "No '$HostPoolResourceGroupName' ResourceGroup found"
 }
-elseif (-not($PooledHostPool)) {
-    Write-Warning -Message "No Pooled HostPool found in the '$PooledHostPoolResourceGroupName' ResourceGroup"
+elseif (-not($HostPool)) {
+    Write-Warning -Message "No Pooled HostPool found in the '$HostPoolResourceGroupName' ResourceGroup"
 }
 else {
     if ($AzureLocalResourceGroup.count -gt 1) {
         $AzureLocalResourceGroup = $AzureLocalResourceGroup | Out-GridView -OutputMode Single
     }
-    if ($PooledHostPool.count -gt 1) {
-        $PooledHostPool = $PooledHostPool | Out-GridView -OutputMode Single
+    if ($HostPool.count -gt 1) {
+        $HostPool = $HostPool | Out-GridView -OutputMode Single
     }
 
     <#
@@ -422,7 +433,7 @@ else {
     $StackHciClusterVMs = Get-AzStackHciClusterVM -ResourceGroupName $AzureLocalResourceGroup.ResourceGroupName -Verbose
     if ($StackHciClusterVMs) {
         $SelectedStackHciClusterVMs = $StackHciClusterVMs | Out-GridView -PassThru
-        $SelectedStackHciClusterVMs | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -PooledHostPool $PooledHostPool -Verbose
+        $SelectedStackHciClusterVMs | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -HostPool $HostPool -Verbose
 
         #region Grant VM sign-in access at resource group scope
         $ResourceGroupNames = $SelectedStackHciClusterVMs.ResourceGroupName | Select-Object -Unique

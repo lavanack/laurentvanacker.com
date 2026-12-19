@@ -1,96 +1,137 @@
-# Azure Virtual Desktop on Azure Local - Microsoft Entra-joined session hosts
+# Azure Virtual Desktop on Azure Local with Microsoft Entra-joined session hosts
 
-These PowerShell samples create an Azure Virtual Desktop (AVD) pooled host pool and onboard existing Azure Local virtual machines as Microsoft Entra-joined session hosts.
+These PowerShell samples demonstrate how to prepare Azure Virtual Desktop (AVD)
+resources for Microsoft Entra-joined Azure Local virtual machines.
 
-> **Lab use only.** The scripts are illustrative samples, provided as-is and not intended for production use. They create billable Azure resources, install VM extensions, and change access permissions. Review the [Microsoft deployment guidance](https://learn.microsoft.com/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid), including current platform, operating system, region, licensing, connectivity, and identity requirements, before running them.
+> **Lab use only.** The scripts are illustrative samples, provided as-is and not
+> intended for production deployment. They create billable Azure resources,
+> update Azure Local VM resources, install extensions, and create Azure RBAC
+> assignments. Review the
+> [Microsoft deployment guidance](https://learn.microsoft.com/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid)
+> and validate all platform, operating system, licensing, networking, identity,
+> and permissions requirements before use.
 
-## Scripts and execution order
+## Scripts
 
-| Order | Script | Purpose |
-| --- | --- | --- |
-| 1 | [New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1) | Creates the pooled host pool, application group, workspaces, resource groups, diagnostics, and role assignments. |
-| 2 | [New-AzAvdLocalEntraIDOnBoarding.ps1](./New-AzAvdLocalEntraIDOnBoarding.ps1) | Discovers existing Azure Local VMs, lets you select session hosts, installs the Entra login and AVD extensions, and grants VM login access. |
+| Script | Purpose |
+| --- | --- |
+| [New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1) | Creates Azure resources for a pooled host pool. |
+| [New-AzAvdLocalEntraIDPersonalHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPersonalHostPoolSetup.ps1) | Creates Azure resources for a personal host pool with persistent assignment. |
+| [New-AzAvdLocalEntraIDOnBoarding.ps1](./New-AzAvdLocalEntraIDOnBoarding.ps1) | Discovers existing Azure Local VMs and requests the Microsoft Entra and AVD onboarding operations. |
 
-Neither script exposes deployment settings as top-level script parameters. Edit the configuration inside the files before running them. Both execute their main code when run or dot-sourced; do not dot-source them merely to import their functions.
+The setup scripts create AVD resources; they do not create or onboard Azure
+Local VMs. The onboarding script discovers and updates existing VMs.
 
-The scripts do **not** deploy an Azure Local cluster, create VMs, install a guest operating system, configure networking, create Entra users/groups, or configure profile storage such as FSLogix.
+All scripts execute their main workflow when run or dot-sourced. They do not
+expose deployment settings as script parameters. Review the values in the main
+section of each file before execution, and do not dot-source a script merely to
+load its functions.
 
 ## Prerequisites
 
-### Management workstation and modules
+### Management workstation
 
-- Use an interactive Windows PowerShell environment with `Out-GridView` available. Onboarding requires PowerShell 5 or later and uses grid selection even when only one VM is discovered.
-- Install the following modules in the PowerShell environment used to execute the scripts:
+- Windows PowerShell 5.1 or later for onboarding, including `Out-GridView`.
+- An interactive Azure sign-in and access to the intended tenant and subscription.
+- HTTPS access to Azure and `raw.githubusercontent.com`.
+- The modules required by the selected scripts:
 
 | Module | Used for |
 | --- | --- |
-| `Az.Accounts` | Azure authentication, context, locations, and REST requests |
-| `Az.Resources` | Resource groups, provider registration, directory lookups, and Azure RBAC |
-| `Az.DesktopVirtualization` | Host pools, application groups, workspaces, and registration tokens |
+| `Az.Accounts` | Authentication, Azure context, access tokens, and REST requests |
+| `Az.Resources` | Resource groups, provider registration, Microsoft Entra lookups, and Azure RBAC |
+| `Az.DesktopVirtualization` | Host pools, application groups, desktops, workspaces, and registration tokens |
 | `Az.Monitor` | Diagnostic settings |
-| `Az.OperationalInsights` | Log Analytics workspace |
-| `Az.StackHCIVM` | Updating the Azure Local VM agent provisioning setting |
-| `Az.ConnectedMachine` | Installing and inspecting extensions on Arc-enabled machines |
+| `Az.OperationalInsights` | Log Analytics workspaces |
+| `Az.StackHCIVM` | Azure Stack HCI VM resource updates |
+| `Az.ConnectedMachine` | Connected-machine extension creation and retrieval |
 
-The setup script declares its five required modules using `#requires`. Onboarding does not enforce its module dependencies beyond the PowerShell version check.
+The setup scripts declare their Az module dependencies with `#Requires`.
+Onboarding requires PowerShell 5.1 or later and relies on the modules available
+in the current session.
 
-The setup workstation needs HTTPS access to Azure and the Azure Naming Tool JSON files hosted on `raw.githubusercontent.com`. Resource prefixes and region abbreviations are downloaded at runtime.
+### Azure environment and permissions
 
-### Azure Local, identity, and permissions
+- An operational Azure Local deployment with existing, supported Windows VMs
+  represented by Arc-enabled machines.
+- A guest operating system and Azure Local configuration that satisfy Microsoft
+  Entra join and Azure Virtual Desktop requirements.
+- An existing, uniquely named Microsoft Entra group for session-host users.
+  The sample default is `AVD Users`.
+- Permissions to register resource providers, create resources, read Microsoft
+  Entra users and groups, update Azure Local VM resources, manage connected-machine
+  extensions, manage AVD registration information, and create role assignments
+  at the required scopes.
 
-- Have an operational Azure Local deployment with existing, supported Windows session-host VMs represented as Arc-enabled machines in Azure. The discovery function selects machines whose `Kind` is `HCI` and retrieves their Azure Local VM instances.
-- Ensure guest connectivity, agent prerequisites, supported Microsoft Entra join state, and AVD licensing meet the Microsoft requirements. Installing an extension is not a substitute for checking eligibility.
-- Use the intended Azure tenant and subscription for both scripts.
-- Provide an existing, uniquely named Entra group, defaulting to `AVD Users`, containing the intended desktop users.
-- Use a deployment account with permissions to register resource providers, create the Azure resources, read Entra groups/users, update Azure Local VMs, manage connected-machine extensions, generate AVD registration tokens, and create role assignments at the required scopes.
-
-The setup script assumes an interactive user account when assigning permissions to the signed-in identity. Its role assignments do not replace the permissions needed to run the deployment.
+The setup scripts request provider registration for
+`Microsoft.DesktopVirtualization`, `Microsoft.HybridCompute`, and
+`Microsoft.HybridConnectivity`.
 
 ## Configuration
 
-### Host pool setup
+### Choose a host pool type
 
-In [New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1), review:
+Run one setup script:
 
-| Setting | Default | Notes |
-| --- | --- | --- |
-| Main-code `$Location` | `centralus` | Passed to the setup function. Verify current service availability separately. |
-| Function parameter `$EntraIDGroupName` | `AVD Users` | Change the function default or add `EntraIDGroupName` to the final `$Parameters` hashtable. |
-| Resource names | Prefix + `np-ei-azlocal-demo` + region abbreviation + random three-digit suffix | Prefixes and region abbreviations come from Azure Naming Tool data. Each run selects new resource group names. |
-| Host pool | `Pooled`, `BreadthFirst`, desktop preference | A system-assigned managed identity is enabled. |
-| RDP authentication | `enablerdsaadauth:i:1` | Also disables COM port, location, printer, drive, and USB device redirection. |
-| `StartVMOnConnect` | `$true` | This flag alone does not establish platform support or all permissions required to start Azure Local VMs. |
+- **Pooled:** [New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1)
+  creates a host pool with `BreadthFirst` load balancing.
+- **Personal:** [New-AzAvdLocalEntraIDPersonalHostPoolSetup.ps1](./New-AzAvdLocalEntraIDPersonalHostPoolSetup.ps1)
+  creates a host pool with `Persistent` assignment.
 
-The function accepts `Location` and `EntraIDGroupName`, but these are **function parameters**, not script parameters. To customize them, edit the existing final hashtable, for example:
+Both scripts create:
+
+- A host pool resource group and a VM resource group.
+- A pooled or personal host pool with a system-assigned managed identity.
+- A desktop application group and Azure Virtual Desktop workspace.
+- A pay-as-you-go Log Analytics workspace.
+- All-logs diagnostic settings for the host pool, application group, and workspace.
+- The sample Azure RBAC assignments described below.
+
+The setup scripts obtain resource prefixes and Azure region abbreviations from
+Azure Naming Tool JSON files at runtime. Each run chooses random names and does
+not update an existing deployment. The default location is `centralus`.
+
+To change the location or Microsoft Entra group in a setup script, edit the
+final parameters hashtable:
 
 ```powershell
 $Parameters = @{
-    Location         = $Location
+    Location         = 'centralus'
     EntraIDGroupName = 'AVD Users'
     Verbose          = $true
 }
+New-AzAvdLocalEntraIDPooledHostPoolSetup @Parameters
 ```
 
-### VM onboarding
+Use the corresponding setup function name for the personal-host-pool script.
+`Location` and `EntraIDGroupName` are function parameters, not top-level script
+parameters.
 
-In [New-AzAvdLocalEntraIDOnBoarding.ps1](./New-AzAvdLocalEntraIDOnBoarding.ps1), set these values to the exact resource group names for your deployment:
+### Configure onboarding
 
-| Setting | Sample value | Purpose |
-| --- | --- | --- |
-| `$AzureLocalResourceGroupName` | `rg-az-local-*` | Resource group containing the existing Azure Local VM/Arc machine resources |
-| `$PooledHostPoolResourceGroupName` | `rg-avdhp-np-ei-azlocal-demo-*` | Resource group containing the host pool created in step 1 |
+Before running [New-AzAvdLocalEntraIDOnBoarding.ps1](./New-AzAvdLocalEntraIDOnBoarding.ps1),
+replace the sample resource group patterns in the main section:
 
-Do not assume the sample host pool filter matches the setup output: setup obtains its host pool prefix dynamically from Azure Naming Tool. Copy the actual created resource group name.
+```powershell
+$AzureLocalResourceGroupName = 'rg-az-local-*'
+$HostPoolResourceGroupName = 'rg-avdhp-*-ei-azlocal-demo-*'
+```
 
-Use an exact host pool resource group name. The script queries host pools and application-group role assignments before prompting for host pool selection; a wildcard matching several resource groups can cause failures or unintended permission discovery. It does support interactive selection when several host pools exist in the queried group.
+The Azure Local resource group must contain the existing Arc-enabled VM
+resources. The host pool resource group must contain the host pool created by
+the setup script.
 
-The VM resource group created by setup is separate from the existing Azure Local resource group used by onboarding. Onboarding does not move VMs into the newly created group.
+An exact host pool resource group name is safer than a wildcard. Wildcards can
+match several resource groups or host pools and can collect role assignments
+from unintended application groups. The script prompts for a resource group
+and host pool only when multiple matches are returned.
 
 ## Deployment walkthrough
 
-### 1. Authenticate and select the subscription
+### 1. Select the Azure context
 
-Open PowerShell in this directory and explicitly select the intended context:
+Open Windows PowerShell in this directory and explicitly select the tenant and
+subscription:
 
 ```powershell
 Connect-AzAccount -Tenant '<tenant-id>'
@@ -98,73 +139,97 @@ Set-AzContext -Subscription '<subscription-id>'
 Get-AzContext
 ```
 
-Setup prompts for authentication only if it cannot obtain an access token. Onboarding has no sign-in block. Neither script explicitly switches to a configured subscription, so verify the active context before each run.
+Verify the active subscription again before each script. The setup scripts
+prompt for sign-in only if they cannot obtain an access token. Onboarding does
+not have a sign-in block and does not switch subscriptions.
 
-### 2. Create the AVD resources
+### 2. Create the host pool and AVD resources
 
-After updating the setup settings, run:
+Run one setup script after reviewing its configuration:
 
 ```powershell
 & '.\New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1'
 ```
 
-The script:
+or:
 
-1. Requests registration of `Microsoft.DesktopVirtualization`, `Microsoft.HybridCompute`, and `Microsoft.HybridConnectivity`.
-2. Creates separate host pool and VM resource groups.
-3. Creates a pay-as-you-go (`pergb2018`) Log Analytics workspace.
-4. Creates the pooled host pool with the settings listed above and a registration expiration one day in the future.
-5. Creates a desktop application group, updates its desktop friendly name, and publishes it through an AVD workspace.
-6. Routes `allLogs` diagnostics from the host pool, desktop application group, and AVD workspace to Log Analytics.
-7. Configures these Azure RBAC assignments:
+```powershell
+& '.\New-AzAvdLocalEntraIDPersonalHostPoolSetup.ps1'
+```
+
+The setup scripts configure these Azure resources and assignments:
+
+| Item | Configuration |
+| --- | --- |
+| Host pool | Pooled/breadth-first or personal/persistent assignment |
+| Microsoft Entra RDP authentication | `enablerdsaadauth:i:1` |
+| Start VM on connect | Enabled |
+| Redirection | COM port, location, printer, drive, and USB redirection disabled |
+| Registration expiration | One day from the setup request |
+| Host pool identity | System-assigned managed identity |
+| Diagnostics | `allLogs` sent to Log Analytics |
+
+The Azure RBAC assignments are:
 
 | Principal | Role | Scope |
 | --- | --- | --- |
 | Signed-in user | Desktop Virtualization Contributor | Host pool resource group |
 | Host pool managed identity | Reader | Newly created VM resource group |
-| Configured Entra group | Desktop Virtualization User | Desktop application group |
-| Configured Entra group | Virtual Machine User Login | Newly created VM resource group |
+| Microsoft Entra group | Desktop Virtualization User | Desktop application group |
+| Microsoft Entra group | Virtual Machine User Login | Newly created VM resource group |
 
-If the Entra group is missing, the desktop application group assignment attempts to look up the signed-in user, but the final VM login assignment has no equivalent fallback. Create or correct the group before running.
+If the configured group is missing, desktop access falls back to the signed-in
+user. VM sign-in access still requires a resolvable group and has no equivalent
+fallback.
 
-Record the actual resource group and host pool names. The main code stores the returned **pooled** host pool in a variable named `$PersonalHostPool`; the variable name does not change the host pool type.
+Record the actual host pool and resource group names. The setup scripts return
+the created host pool and store it in a variable in the main section.
 
 ### 3. Onboard existing Azure Local VMs
 
-Update the onboarding resource group settings, verify the Azure context again, then run:
+After verifying the Azure context and resource group names, run:
 
 ```powershell
 & '.\New-AzAvdLocalEntraIDOnBoarding.ps1' -Verbose
 ```
 
-The script:
+The onboarding workflow:
 
-1. Locates the host pool and collects principals assigned `Desktop Virtualization User` on its referenced application groups.
-2. Discovers Azure Local VMs in the chosen Azure Local resource group. If several Azure Local resource groups match, it prompts you to select one.
-3. Opens `Out-GridView` for VM selection. Select only the VMs intended for this host pool.
-4. Sets `ProvisionVMAgent = $true` through `Update-AzStackHCIVMVirtualMachine`. It does not prompt for guest OS administrator credentials.
-5. Installs the `aadlogin` connected-machine extension using publisher `Microsoft.Azure.ActiveDirectory`, type `AADLoginForWindows`, and an empty `mdmId` setting.
-6. Generates a host pool registration token valid for one day for each VM processed.
-7. Installs `Microsoft.AzureVirtualDesktop.CloudDeviceExtension`, with publisher `Microsoft.AzureVirtualDesktop`, type `CloudDeviceExtension`, `isCloudDevice = $false`, and the registration token in protected settings.
-8. Displays the CloudDevice extension and opens the host pool in the Azure portal.
-9. Assigns `Virtual Machine User Login` to the discovered desktop principals on each selected VM's resource group.
+1. Finds host pools and application groups in the configured host pool resource group.
+2. Collects principals that have `Desktop Virtualization User` on referenced application groups.
+3. Finds Arc-enabled Azure Local VMs in the configured Azure Local resource group.
+4. Opens `Out-GridView` for machine selection.
+5. Updates each selected Azure Local VM to provision `ProvisionVMAgent`.
+6. Creates the `Microsoft.Azure.ActiveDirectory/AADLoginForWindows` Arc extension.
+7. Creates a one-day AVD registration token for the selected host pool.
+8. Creates the `Microsoft.AzureVirtualDesktop/CloudDeviceExtension` Arc extension.
+9. Opens the host pool in the Azure portal.
+10. Assigns `Virtual Machine User Login` at resource group scope to collected principals.
 
-The `isCloudDevice = $false` value describes the sample as written; do not infer guest join state from that extension setting alone.
+The CloudDevice extension uses `isCloudDevice = $false`, because these are Azure
+Local VMs rather than Azure cloud VMs. This setting is not a health or join
+verification result.
 
-> **Access scope:** The onboarding login role is assigned at resource group scope, not individual VM scope. It can therefore apply to other eligible VMs in the same group. Review the discovered principals and resource group contents before running.
+The sign-in role assignment is at resource group scope, not individual VM scope.
+It can grant access to other eligible VMs in the affected Azure Local VM resource
+groups.
 
 ## Validation
 
-The scripts do not perform a complete end-to-end health check. Independently confirm:
+The scripts do not perform a complete end-to-end health check. Independently
+verify:
 
-- The expected pooled host pool, desktop application group, AVD workspace, and diagnostics exist in the intended subscription.
-- On each guest, `dsregcmd /status` shows the expected Microsoft Entra join state and tenant.
-- The Arc/guest agents are healthy and both the `aadlogin` and CloudDevice extensions report successful provisioning.
-- The intended session hosts appear healthy and available in the correct host pool.
-- The intended users have both desktop application access and VM login permissions at the appropriate scopes.
-- A member of the configured group can see the published desktop and successfully connect using a supported AVD client.
+- The expected host pool, desktop application group, workspace, and diagnostic
+  settings exist in the intended subscription.
+- The Arc-enabled machines and VM agent are healthy.
+- The `AADLoginForWindows` and CloudDevice extensions report successful provisioning.
+- Guest Microsoft Entra join is complete and `dsregcmd /status` reports the expected
+  tenant and join state.
+- Session hosts appear in the correct host pool and reach the expected availability state.
+- Desktop access and VM login permissions include the intended principals.
+- A member of the configured group can see and launch the published desktop.
 
-For example, inspect the extensions from the management workstation:
+Check extension state from the management workstation:
 
 ```powershell
 Get-AzConnectedMachineExtension `
@@ -176,24 +241,50 @@ Get-AzWvdSessionHost `
     -HostPoolName '<host-pool-name>'
 ```
 
-Opening the Azure portal or returning an extension object is not proof of successful Entra join or AVD connectivity.
+Returned extension objects and a successfully opened Azure portal page do not
+prove guest Entra join or end-to-end AVD connectivity.
 
-## Limitations and troubleshooting
+## Important limitations
 
-- **Unbounded retries:** Role assignment loops retry every 30 seconds with no timeout and suppress role-creation errors. If progress stops, interrupt execution and inspect permissions, principal resolution, and Azure activity logs before retrying.
-- **Discovery omissions:** VM-instance REST lookup failures are silently skipped. An empty or incomplete grid does not prove that no VMs exist. Check the Azure context, resource group, VM `Kind`, permissions, and API availability. Discovery uses `Microsoft.HybridCompute` API version `2026-07-15` and VM-instance API version `2024-01-01`.
-- **Missing-resource guard:** The onboarding check for a missing host pool resource group tests the name string rather than the lookup result. Do not rely on its warnings to validate configuration.
-- **Selection timing:** Desktop principals are collected before the final host pool selection. When a resource group contains several host pools, review the principals carefully; they may include assignments associated with other pools.
-- **No readiness polling:** Onboarding does not explicitly wait for agent readiness or verify Entra join completion before proceeding to AVD registration. Inspect provisioning status and guest state if registration fails.
-- **Reruns are not a reconciliation workflow:** Setup creates another randomly named deployment. Onboarding issues VM updates, extension deployment requests, and new registration tokens again; review partial results before rerunning.
-- **Interactive pipeline behavior:** Run onboarding through its existing VM-selection pipeline. Its helper functions contain array-handling/nested-loop limitations and should not be assumed to support direct batch-array calls reliably.
-- **VM object validation:** Both onboarding helpers require `Name`, `Location`, and `ResourceGroupName` note properties and, due to the current comparison, at least one additional note property. Discovery results include additional properties; an object containing exactly the three required properties is rejected.
-- **Resource group mismatch:** Setup grants the host pool identity `Reader` only on its newly created VM resource group. Onboarding does not extend that grant to the existing Azure Local VM resource group. Review any permissions required by your actual topology separately.
+- **No reconciliation or rollback:** reruns can create new randomly named setup
+  resources and repeat updates, extension requests, role assignments, and
+  registration-token issuance.
+- **No readiness polling:** onboarding does not wait for VM agent readiness,
+  Microsoft Entra join, or session-host availability.
+- **Role-assignment retries:** setup and onboarding retry role assignments every
+  30 seconds without a timeout and suppress creation errors. Interrupt execution
+  and inspect Azure activity logs and permissions if progress stops.
+- **Incomplete VM discovery:** VM instance lookup errors are silently skipped.
+  An empty or partial grid may not mean that no VMs exist.
+- **Host pool principal timing:** onboarding collects desktop principals before
+  interactively selecting a host pool. In a shared resource group, review the
+  discovered assignments carefully.
+- **Missing-resource validation:** onboarding uses warning checks that do not
+  always distinguish a missing lookup result from a configuration mismatch.
+- **Resource group scope:** VM login permissions apply to all eligible resources
+  in the affected VM resource group, not only selected VMs.
+- **Direct pipeline limitations:** the onboarding helpers are designed for
+  one pipeline object at a time. Direct array calls can produce repeated or
+  unexpected operations.
+- **VM object validation:** onboarding requires `Name`, `Location`, and
+  `ResourceGroupName` note properties plus at least one additional note property.
+- **Setup Reader scope:** setup grants the host pool identity `Reader` only on
+  the newly created VM resource group. Onboarding does not grant it on a separate
+  existing Azure Local VM resource group.
 
-## Cleanup and costs
+## Cleanup
 
-Log Analytics ingestion/retention and the underlying infrastructure can incur charges. Neither script includes a cleanup routine.
+The scripts do not remove resources. Review Azure resource groups and role
+assignments before cleanup. Log Analytics ingestion and retained data can incur
+charges.
 
-When the lab is no longer needed, review and remove only the AVD resources, workspaces, role assignments, and resource groups created for it. If retaining the Azure Local VMs, separately plan removal of session-host registrations, installed extensions, Entra device state, and onboarding-added login assignments.
+Do not delete an existing Azure Local resource group as a cleanup shortcut; it
+can contain the cluster, VMs, Arc resources, or shared infrastructure.
 
-**Do not delete the existing Azure Local resource group as a shortcut for cleanup.** It may contain the cluster, VMs, and other shared infrastructure.
+For the lab deployment, remove only the resources created for the experiment.
+If existing Azure Local VMs must remain, separately plan removal of:
+
+- AVD session-host registrations.
+- AADLoginForWindows and CloudDeviceExtension Arc extensions.
+- Microsoft Entra device state.
+- Onboarding-added `Virtual Machine User Login` role assignments.

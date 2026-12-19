@@ -18,24 +18,30 @@ of the Sample Code.
 
 <#
 .SYNOPSIS
-Creates a pooled Azure Virtual Desktop environment for Entra-joined Azure Local VMs.
+Creates the Azure resources for a pooled Microsoft Entra-joined Azure Virtual Desktop environment.
 
 .DESCRIPTION
-Connects to Azure interactively if no access token is available and registers the
-DesktopVirtualization, HybridCompute, and HybridConnectivity resource providers
-in the current subscription.
+This lab sample connects to Azure interactively when the current context has no
+usable access token and registers Microsoft.DesktopVirtualization,
+Microsoft.HybridCompute, and Microsoft.HybridConnectivity in the current
+subscription.
 
-Creates separate host pool and VM resource groups, a pooled host pool with a
-system-assigned managed identity, a desktop application group, an AVD workspace,
-and a Log Analytics workspace. Configures diagnostic logs and role assignments.
-Does not create, join, or onboard session host VMs. The VM resource group is
-newly created; existing Azure Local VMs are not moved into it.
+The script creates separate host pool and VM resource groups, a pooled host pool
+with breadth-first load balancing and a system-assigned managed identity, a
+desktop application group, an Azure Virtual Desktop workspace, and a Log
+Analytics workspace. It configures all-logs diagnostic settings and the Azure
+RBAC assignments required by the sample.
+
+It does not create Azure Local virtual machines, join guest operating systems,
+install session-host extensions, or onboard existing VMs. The VM resource group
+is newly created and existing Azure Local VMs are not moved into it.
 
 .EXAMPLE
 PS> & '.\New-AzAvdLocalEntraIDPooledHostPoolSetup.ps1'
 
-Runs setup using the location configured in the main section and the function's
-default Entra ID group name, AVD Users. Review both values before running.
+Runs setup using the location configured in the main section and the function
+default Microsoft Entra group name, AVD Users. Review both values and the Azure
+context before running.
 
 .INPUTS
 None. This script does not accept pipeline input or expose script parameters.
@@ -47,28 +53,25 @@ RegistrationState. Interactive sign-in can also emit Azure context information.
 The host pool returned by the setup function is captured by the main section.
 
 .NOTES
-Sample code; review and test before use. Requires the following modules:
-Az.Accounts: Azure authentication, access tokens, and context.
-Az.DesktopVirtualization: host pools, application groups, desktops, and workspaces.
-Az.Monitor: diagnostic settings and log settings objects.
-Az.OperationalInsights: Log Analytics workspace creation.
-Az.Resources: resource groups, locations, providers, Entra ID lookups, and Azure RBAC.
+This is sample code for lab use, not a production deployment or reconciliation
+tool. It requires Az.Accounts, Az.DesktopVirtualization, Az.Monitor,
+Az.OperationalInsights, and Az.Resources.
 
-Select the intended subscription with Set-AzContext after signing in with
-Connect-AzAccount. The script otherwise uses the current Azure context.
-Use an interactive user identity with permissions to register resource providers,
-create the resources, read Entra ID groups and users, and create role assignments
-at the affected scopes. The configured Entra ID group should already exist for the VM sign-in role
-assignment. If no group is found, the desktop-access assignment attempts a
-signed-in user lookup, but the VM sign-in assignment has no equivalent fallback.
+Sign in with Connect-AzAccount and select the intended subscription with
+Set-AzContext before running. The script does not switch subscriptions.
+Use an interactive identity with permissions to register providers, create
+resources, read Microsoft Entra users and groups, and create role assignments.
 
-Requires HTTPS access to Azure and raw.githubusercontent.com for Azure Naming Tool
-metadata. Changes the current location to the script directory. Each run generates
-new resource names and can incur Azure charges, including Log Analytics charges.
-There is no WhatIf mode or automatic rollback. Role assignment retries suppress
-creation errors and have no timeout, so persistent permission or lookup failures
-can leave the script waiting. Dot-sourcing the script also executes its main
-workflow.
+The configured Microsoft Entra group should already exist. If it is missing,
+desktop access falls back to the signed-in user, but VM sign-in access has no
+equivalent fallback.
+
+The script requires HTTPS access to Azure and raw.githubusercontent.com for Azure
+Naming Tool metadata. It changes the current location to the script directory.
+Every run generates new resource names and may create billable resources.
+The script has no WhatIf mode or rollback. Role assignment retries do not time
+out and creation errors are suppressed, so permission failures can leave the
+script waiting. Dot-sourcing the file also executes the main workflow.
 
 .LINK
 https://learn.microsoft.com/en-us/azure/virtual-desktop/deploy-azure-virtual-desktop-hybrid
