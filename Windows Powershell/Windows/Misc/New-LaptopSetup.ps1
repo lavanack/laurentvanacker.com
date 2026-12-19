@@ -78,6 +78,7 @@ winget upgrade --all --silent --accept-package-agreements --accept-source-agreem
 #winget install "Microsoft 365 Copilot" --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.WindowsTerminal
 
+winget install --exact --id Microsoft.ScoutAgent --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Sysinternals.Suite --location "env:OneDriveCommercial\Tools\SysInternals" --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.Office --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.Teams --accept-package-agreements --accept-source-agreements --scope machine
@@ -87,7 +88,7 @@ winget install --exact --id=Mozilla.Thunderbird --accept-package-agreements --ac
 winget install --exact --id=Microsoft.PowerToys --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=VideoLAN.VLC --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=RARLab.WinRAR --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Bitwarden.Bitwarden --accept-package-agreements --accept-source-agreements --scope machine
+winget install --exact --id=Bitwarden.Bitwarden --accept-package-agreements --accept-source-agreements #--scope machine
 winget install --exact --id=Foxit.FoxitReader --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=WiresharkFoundation.Wireshark --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.VisualStudioCode.Insiders --accept-package-agreements --accept-source-agreements --scope machine
@@ -100,7 +101,7 @@ winget install --exact --id=Microsoft.PowerShell --accept-package-agreements --a
 winget install --exact --id=Microsoft.Azure.StorageExplorer --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=GitHub.cli --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id GitHub.CopilotApp --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Microsoft.WindowsApp --accept-package-agreements --accept-source-agreements --scope machine
+winget install --exact --id=Microsoft.WindowsApp --accept-package-agreements --accept-source-agreements #--scope machine
 winget install --exact --id=Logitech.GHUB --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=WinDirStat.WinDirStat --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Azure.AZCopy.10 --accept-package-agreements --accept-source-agreements --scope machine
@@ -120,7 +121,10 @@ git lfs install
 git config --system core.longpaths true
 
 #region Repo cloning
+$null = New-Item -Path "C:\Source Control\GitHub\laurentvanacker.com", "C:\Source Control\GitHub\PSAzureVirtualDesktop" -ItemType Directory -Force
 & "$env:OneDriveCommercial\Tools\SysInternals\junction.exe" -accepteula "C:\Tools", "$env:OneDriveCommercial\Tools"
+& "$env:OneDriveCommercial\Tools\SysInternals\junction.exe" -accepteula "C:\laurentvanacker.com", "C:\Source Control\GitHub\laurentvanacker.com"
+& "$env:OneDriveCommercial\Tools\SysInternals\junction.exe" -accepteula "C:\PSAzureVirtualDesktop", "C:\Source Control\GitHub\PSAzureVirtualDesktop"
 <#
 Push-Location -Path "$env:SystemDrive\Source Control\GitHub"
 git clone https://github.com/lavanack/laurentvanacker.com.git
