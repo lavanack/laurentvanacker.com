@@ -80,6 +80,11 @@ winget upgrade --all --silent --accept-package-agreements --accept-source-agreem
 
 winget install --exact --id Microsoft.ScoutAgent --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Microsoft.Sysinternals.Suite --location "env:OneDriveCommercial\Tools\SysInternals" --accept-package-agreements --accept-source-agreements --scope machine
+#HP Programmable Key
+winget install --id=9mw15f21r5g8 --accept-package-agreements --accept-source-agreements --scope machine
+#HP Display Center
+winget install --id=9nt6fq9kqf90 --accept-package-agreements --accept-source-agreements --scope machine
+
 #winget install --exact --id=Microsoft.Office --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=Microsoft.Teams --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=Mozilla.Firefox --accept-package-agreements --accept-source-agreements --scope machine
@@ -97,7 +102,7 @@ winget install --exact --id=Synology.CloudStationDrive --accept-package-agreemen
 winget install --exact --id=WinMerge.WinMerge --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id=NordSecurity.NordVPN
 winget install --exact --id=Brother.iPrintScan --accept-package-agreements --accept-source-agreements --scope machine
-winget install --exact --id=Microsoft.PowerShell --accept-package-agreements --accept-source-agreements --scope machine
+winget install --exact --id=Microsoft.PowerShell --accept-package-agreements --accept-source-agreements #--scope machine
 winget install --exact --id=Microsoft.Azure.StorageExplorer --accept-package-agreements --accept-source-agreements --scope machine
 winget install --exact --id=GitHub.cli --accept-package-agreements --accept-source-agreements --scope machine
 #winget install --exact --id GitHub.CopilotApp --accept-package-agreements --accept-source-agreements --scope machine
