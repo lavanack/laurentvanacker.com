@@ -229,7 +229,7 @@ function Register-AzVMEntraIDJoin {
             #region Validate required VM note properties
             $DifferenceObject = ($CurrentVM.Psobject.Members | Where-Object -FilterScript { $_.MemberType -eq "NoteProperty" }).Name
             $ReferenceObject = "Name", "Location", "ResourceGroupName"
-            $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -eq "=>"
+            $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -in ("=>", $null)
             if (-not($Succeeded)) {
                 Write-Warning -Message "The following object doesn't have the Name, Location, ResourceGroupName members (We skip it):`r`n$($DifferenceObject | Out-String)"
                 continue
@@ -333,7 +333,7 @@ function Add-AzVMAVDHybridExtension {
                 $DifferenceObject = ($_.Psobject.Members | Where-Object -FilterScript { $_.MemberType -eq "NoteProperty" }).Name
                 $ReferenceObject = "Name", "Location", "ResourceGroupName"
                 # The comparison also requires at least one additional note property.
-                $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -eq "=>"
+                $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -in ("=>", $null)
                 return $Succeeded
             })]
         [PSCustomObject[]] $VM,
@@ -349,7 +349,7 @@ function Add-AzVMAVDHybridExtension {
             #region Validate required VM note properties
             $DifferenceObject = ($CurrentVM.Psobject.Members | Where-Object -FilterScript { $_.MemberType -eq "NoteProperty" }).Name
             $ReferenceObject = "Name", "Location", "ResourceGroupName"
-            $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -eq "=>"
+            $Succeeded = ((Compare-Object -ReferenceObject $ReferenceObject -DifferenceObject $DifferenceObject).SideIndicator | Select-Object -Unique) -in ("=>", $null)
             if (-not($Succeeded)) {
                 Write-Warning -Message "The following object doesn't have the Name, Location, ResourceGroupName members (We skip it):`r`n$($DifferenceObject | Out-String)"
                 continue
@@ -372,14 +372,14 @@ function Add-AzVMAVDHybridExtension {
                 New-AzConnectedMachineExtension -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension' -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Location $CurrentVM.Location -Publisher 'Microsoft.AzureVirtualDesktop' -ExtensionType 'CloudDeviceExtension' -Setting $settings -ProtectedSetting $protectedSettings -verbose
                 Get-AzConnectedMachineExtension -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension'
             }
-            #region Open the host pool for manual session host status inspection
-            $subscriptionId = (Get-AzContext).Subscription.Id
-            Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $HostPool.ResourceGroupName, $HostPool.Name)
-            #endregion 
             #endregion
         }
     }
     end {
+        #region Open the host pool for manual session host status inspection
+        $subscriptionId = (Get-AzContext).Subscription.Id
+        Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $HostPool.ResourceGroupName, $HostPool.Name)
+        #endregion 
     }
 }
 
