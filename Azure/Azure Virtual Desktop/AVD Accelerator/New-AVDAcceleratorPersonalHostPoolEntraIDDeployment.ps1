@@ -125,7 +125,6 @@ function New-RandomPassword {
         [ValidateScript({ $_ -gt $minLength })]
         [int] $maxLength = 15,
         [switch] $AsSecureString,
-        [Alias('ClipBoard')]
         [switch] $Clipboard,
         [Parameter(ParameterSetName = 'GeneratePassword')]
         [int] $nonAlphaChars = 3,
