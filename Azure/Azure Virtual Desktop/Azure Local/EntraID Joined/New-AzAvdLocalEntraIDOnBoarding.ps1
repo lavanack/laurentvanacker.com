@@ -16,6 +16,8 @@ attorneys' fees, that arise or result from the use or distribution
 of the Sample Code.
 #>
 
+#requires -Version 5 -Modules Az.Accounts, Az.ConnectedMachine, Az.DesktopVirtualization, Az.Resources, Az.StackHCIVM
+
 <#
 .SYNOPSIS
 Onboards selected Azure Local VMs to Microsoft Entra ID and Azure Virtual Desktop.
