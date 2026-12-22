@@ -1,0 +1,118 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-08-01/managementGroupDeploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "name": {
+            "type": "string"
+        },
+        "location": {
+            "type": "string"
+        },
+        "customLocationId": {
+            "type": "string"
+        },
+        "adminUsername": {
+            "type": "string"
+        },
+        "adminPassword": {
+            "type": "securestring"
+        },
+        "securityType": {
+            "type": "string"
+        }
+    },
+    "resources": [
+        {
+            "type": "Microsoft.HybridCompute/machines",
+            "apiVersion": "2023-06-20-preview",
+            "name": "<VMName>",
+            "kind": "HCI",
+            "location": "<Location>",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "NIC-<VMName>",
+            "type": "Microsoft.AzureStackHCI/networkInterfaces",
+            "apiVersion": "2026-04-01-preview",
+            "location": "[parameters('location')]",
+            "extendedLocation": {
+                "type": "CustomLocation",
+                "name": "[parameters('customLocationId')]"
+            },
+            "properties": {
+                "ipConfigurations": [
+                    {
+                        "name": "NIC-<VMName>",
+                        "properties": {
+                            "gateway": "<Gateway>",
+                            "subnet": {
+                                "id": "<SubnetId>"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "Microsoft.AzureStackHCI/VirtualMachineInstances",
+            "apiVersion": "2026-04-01-preview",
+            "scope": "[concat('Microsoft.HybridCompute/machines', '/', '<VMName>')]",
+            "name": "default",
+            "extendedLocation": {
+                "type": "CustomLocation",
+                "name": "<CustomLocationId>"
+            },
+            "dependsOn": [
+                "[resourceId('Microsoft.HybridCompute/machines','<VMName>')]",
+                "[resourceid('Microsoft.AzureStackHCI/networkInterfaces','NIC-<VMName>')]"
+            ],
+            "properties": {
+                "osProfile": {
+                    "adminUsername": "<adminUsername>",
+                    "computerName": "<VMName>",
+                    "adminPassword": "[parameters('adminPassword')]",
+                    "windowsConfiguration": {
+                        "provisionVMAgent": true,
+                        "provisionVMConfigAgent": true
+                    }
+                },
+                "hardwareProfile": {
+                    "vmSize": "Default",
+                    "processors": <processors>,
+                    "memoryMB": <memoryMB>
+                },
+                "storageProfile": {
+                    "imageReference": {
+                        "id": "<imageReferenceId>"
+                    }
+                },
+                "networkProfile": {
+                    "networkInterfaces": [
+                        {
+                            "id": "[resourceid('Microsoft.AzureStackHCI/networkInterfaces','NIC-<VMName>')]"
+                        }
+                    ]
+                },
+                "httpProxyConfig": {}
+            }
+        },
+        {
+            "type": "Microsoft.HybridCompute/settings",
+            "location": "[parameters('location')]",
+            "apiVersion": "2024-03-31-preview",
+            "name": "default",
+            "scope": "[resourceId('Microsoft.HybridCompute/machines', parameters('name'))]",
+            "properties": {
+                "gatewayProperties": {
+                    "gatewayResourceId": "<gatewayResourceId>"
+                }
+            },
+            "dependsOn": [
+                "[resourceId('Microsoft.HybridCompute/machines', parameters('name'))]"
+            ]
+        }
+    ]
+}
