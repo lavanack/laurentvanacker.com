@@ -808,7 +808,22 @@ $SuccessfulImages = Get-AzStackHCIVMImage -ResourceGroupName $Result.ResourceGro
 $ImageId = $SuccessfulImages.Id | Get-Random
 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageId: $ImageId"
 
-Add-AzLocalAVDVM -LimitVMNb 5 -FreeVMNb 3 -HostPoolId $HostPool.Id -CustomLocationId $LogicalNetwork.ExtendedLocationName -LogicalNetworkId $LogicalNetwork.Id -ImageId $ImageId -KeyVaultId $KeyVault.ResourceId -ResourceGroupId $ResourceGroup.ResourceId -SecurityType "Standard" -VmMemoryInMB $(8GB/1MB) -VmProcessor 4 -Verbose
+$Parameters = @{
+     LimitVMNb        = 5
+     FreeVMNb         = 3 
+     HostPoolId       = $HostPool.Id 
+     CustomLocationId = $LogicalNetwork.ExtendedLocationName 
+     LogicalNetworkId = $LogicalNetwork.Id 
+     ImageId          = $ImageId 
+     KeyVaultId       = $KeyVault.ResourceId 
+     ResourceGroupId  = $ResourceGroup.ResourceId 
+     SecurityType     = "Standard" 
+     VmMemoryInMB     = $(8GB/1MB) 
+     VmProcessor      = 4 
+     Verbose          = $true
+}
+
+Add-AzLocalAVDVM @Parameters
 #endregion
 
 #endregion
