@@ -63,6 +63,12 @@ and resource type data are also retrieved from GitHub.
 [CmdletBinding(PositionalBinding = $false)]
 param
 (
+    [int] $LimitVMNb = 5,
+    [int] $FreeVMNb = 3,
+    [ValidateSet("Standard", "TrustedLaunch")]
+    [string] $SecurityType = "Standard",
+    [int] $VMMemoryInMB = $(8GB/1MB),
+    [int] $VMProcessor = 4
 )
 
 #region Function Definitions
@@ -520,7 +526,7 @@ function Add-AzLocalAVDVM {
     #>
     [CmdletBinding(PositionalBinding = $false)]
     param (
-        [int] $LimitVMNb = 10,
+        [int] $LimitVMNb = 5,
         [int] $FreeVMNb = 3,
         [Parameter(Mandatory = $true)]
         [ValidateNotNull()]
@@ -639,6 +645,7 @@ function Add-AzLocalAVDVM {
         #region ResourceGroup Deployment
 	    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Starting Resource Group Deployment from '$templateFilePath' ..."
 	    New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroup.ResourceGroupName -TemplateFile $templateFilePath -TemplateParameterObject $TemplateParameterObject -AsJob #-Tag $Tags
+        #$null = Remove-Item -Path $TemplateFilePath -Force
         #endregion
     }
     if ($Jobs) {
@@ -809,17 +816,17 @@ $ImageId = $SuccessfulImages.Id | Get-Random
 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageId: $ImageId"
 
 $Parameters = @{
-     LimitVMNb        = 5
-     FreeVMNb         = 3 
+     LimitVMNb        = $LimitVMNb
+     FreeVMNb         = $FreeVMNb
      HostPoolId       = $HostPool.Id 
      CustomLocationId = $LogicalNetwork.ExtendedLocationName 
      LogicalNetworkId = $LogicalNetwork.Id 
      ImageId          = $ImageId 
      KeyVaultId       = $KeyVault.ResourceId 
      ResourceGroupId  = $ResourceGroup.ResourceId 
-     SecurityType     = "Standard" 
-     VmMemoryInMB     = $(8GB/1MB) 
-     VmProcessor      = 4 
+     SecurityType     = $SecurityType
+     VmMemoryInMB     = $VMMemoryInMB
+     VmProcessor      = $VMProcessor
      Verbose          = $true
 }
 
