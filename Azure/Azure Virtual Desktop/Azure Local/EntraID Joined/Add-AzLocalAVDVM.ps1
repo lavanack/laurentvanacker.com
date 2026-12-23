@@ -63,12 +63,12 @@ and resource type data are also retrieved from GitHub.
 [CmdletBinding(PositionalBinding = $false)]
 param
 (
-    [int] $LimitVMNb = 5,
-    [int] $FreeVMNb = 3,
+    [uint16] $LimitVMNb = 5,
+    [uint16] $FreeVMNb = 3,
     [ValidateSet("Standard", "TrustedLaunch")]
     [string] $SecurityType = "Standard",
-    [int] $VMMemoryInMB = $(8GB/1MB),
-    [int] $VMProcessor = 4
+    [uint16] $VMMemoryInMB = $(8GB/1MB),
+    [uint16] $VMProcessor = 4
 )
 
 #region Function Definitions
@@ -526,8 +526,8 @@ function Add-AzLocalAVDVM {
     #>
     [CmdletBinding(PositionalBinding = $false)]
     param (
-        [int] $LimitVMNb = 5,
-        [int] $FreeVMNb = 3,
+        [uint16] $LimitVMNb = 5,
+        [uint16] $FreeVMNb = 3,
         [Parameter(Mandatory = $true)]
         [ValidateNotNull()]
         [string] $HostPoolId,
@@ -550,8 +550,8 @@ function Add-AzLocalAVDVM {
         [string] $gatewayResourceId,
         [ValidateSet("Standard", "TrustedLaunch")]
         [string] $SecurityType = "Standard",
-        [int] $VMMemoryInMB = $(8GB/1MB),
-        [int] $VMProcessor = 4
+        [uint16] $VMMemoryInMB = $(8GB/1MB),
+        [uint16] $VMProcessor = 4
     )
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
