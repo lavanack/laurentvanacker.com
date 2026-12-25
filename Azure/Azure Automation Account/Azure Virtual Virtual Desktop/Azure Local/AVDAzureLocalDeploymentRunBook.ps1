@@ -43,40 +43,9 @@ param (
     [string] $gatewayResourceId,
     [ValidateSet("Standard", "TrustedLaunch")]
     [string] $SecurityType = "Standard",
-    [uint16] $VMMemoryInMB = $(8GB / 1MB),
+    [uint16] $VMMemoryInMB = $(8GB/1MB),
     [uint16] $VMProcessor = 4
 )
-
-
-#region Azure Authentication and Context Setup
-Write-Output -InputObject "Authenticating to Azure using managed identity..."
-try {
-    #region Importing Modules
-    Import-Module -Name Az.Accounts, Az.Compute, Az.ConnectedMachine, Az.DesktopVirtualization, Az.KeyVault, Az.Resources, Az.StackHCI, Az.StackHCIVM -Force
-
-    #endregion
-
-    #region Azure connection
-    # Ensures you do not inherit an AzContext in your dirbook
-    $null = Disable-AzContextAutosave -Scope Process
-    Write-Output -InputObject "Disabled Az context autosave"
-    $connectionResult = Connect-AzAccount -Identity -ErrorAction Stop
-    Write-Output -InputObject "Successfully authenticated using managed identity"
-    Write-Output -InputObject "Connection details: Account=$($connectionResult.Context.Account.Id), Subscription=$($connectionResult.Context.Subscription.Name)"
-    $AzureContext = (Connect-AzAccount -Identity).context
-    Write-Output -InputObject "`$AzureContext: $($AzureContext | ConvertTo-Json -Compress)"
-    # set and store context
-    $AzureContext = Set-AzContext -SubscriptionName $AzureContext.Subscription -DefaultProfile $AzureContext
-    Write-Output -InputObject "`$AzureContext: $($AzureContext | ConvertTo-Json -Compress)"
-    $SubscriptionID = $AzureContext.Subscription.Id
-    Write-Output -InputObject "`$SubscriptionID: $subscriptionID"
-    #endregion
-}
-catch {
-    Write-Error "Failed to authenticate to Azure: $($_.Exception.Message)"
-    throw
-}
-#endregion
 
 
 #region Parameters
@@ -92,3 +61,34 @@ Write-Output -InputObject "`$SecurityType: $SecurityType"
 Write-Output -InputObject "`$VMMemoryInMB: $VMMemoryInMB"
 Write-Output -InputObject "`$VMProcessor: $VMProcessor"
 #endregion
+
+#region Azure Authentication and Context Setup
+Write-Output -InputObject "Authenticating to Azure using managed identity..."
+try {
+	#region Importing Modules
+	Import-Module -Name Az.Accounts, Az.Compute, Az.ConnectedMachine, Az.DesktopVirtualization, Az.KeyVault, Az.Resources, Az.StackHCI, Az.StackHCIVM -Force
+
+	#endregion
+
+	#region Azure connection
+	# Ensures you do not inherit an AzContext in your dirbook
+	$null = Disable-AzContextAutosave -Scope Process
+	Write-Output -InputObject "Disabled Az context autosave"
+	$connectionResult = Connect-AzAccount -Identity -ErrorAction Stop
+	Write-Output -InputObject "Successfully authenticated using managed identity"
+	Write-Output -InputObject "Connection details: Account=$($connectionResult.Context.Account.Id), Subscription=$($connectionResult.Context.Subscription.Name)"
+	$AzureContext = (Connect-AzAccount -Identity).context
+	Write-Output -InputObject "`$AzureContext: $($AzureContext | ConvertTo-Json -Compress)"
+	# set and store context
+	$AzureContext = Set-AzContext -SubscriptionName $AzureContext.Subscription -DefaultProfile $AzureContext
+	Write-Output -InputObject "`$AzureContext: $($AzureContext | ConvertTo-Json -Compress)"
+	$SubscriptionID = $AzureContext.Subscription.Id
+	Write-Output -InputObject "`$SubscriptionID: $subscriptionID"
+	#endregion
+}
+catch {
+	Write-Error "Failed to authenticate to Azure: $($_.Exception.Message)"
+	throw
+}
+#endregion
+
