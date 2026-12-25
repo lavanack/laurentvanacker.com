@@ -174,6 +174,8 @@ $Jobs = for ($Index = 1; $Index -le $VMNumberToBeCreated; $Index++) {
     #endregion
 }
 if ($Jobs) {
+    Write-Output -InputObject "`$Jobs:`r`n$($Jobs | Out-String)"
+
     #region Open deployment status in the Azure portal
     $ResourceGroupDeploymentURI = "https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/deployments" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $ResourceGroup.ResourceGroupName
     Write-Output -InputObject "`$ResourceGroupDeploymentURI: $ResourceGroupDeploymentURI"

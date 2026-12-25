@@ -649,6 +649,8 @@ function Add-AzLocalAVDVM {
         #endregion
     }
     if ($Jobs) {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Jobs:`r`n$($Jobs | Out-String)"
+
         #region Open deployment status in the Azure portal
         $ResourceGroupDeploymentURI = "https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/deployments" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $ResourceGroup.ResourceGroupName
         Start-Process $ResourceGroupDeploymentURI 
