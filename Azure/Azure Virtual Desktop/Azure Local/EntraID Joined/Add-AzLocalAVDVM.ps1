@@ -67,7 +67,7 @@ param
     [uint16] $FreeVMNb = 3,
     [ValidateSet("Standard", "TrustedLaunch")]
     [string] $SecurityType = "Standard",
-    [uint16] $VMMemoryInMB = $(8GB/1MB),
+    [uint16] $VMMemoryInMB = $(8GB / 1MB),
     [uint16] $VMProcessor = 4
 )
 
@@ -398,7 +398,7 @@ function Add-AzVMAVDHybridExtension {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Checking for an existing Registration Token "
         $RegistrationToken = Get-AzWvdRegistrationInfo -ResourceGroupName $HostPool.ResourceGroupName -HostPoolName $HostPool.Name
 
-        if(-not($RegistrationToken) -or ($RegistrationToken.ExpirationTime -le [system.datetime]::Now)) {
+        if (-not($RegistrationToken) -or ($RegistrationToken.ExpirationTime -le [system.datetime]::Now)) {
             Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Creating a new Registration Token "
             #region Create a host pool registration token valid for one day
             $RegistrationInfoExpirationTime = (Get-Date).ToUniversalTime().AddDays(1)
@@ -550,7 +550,7 @@ function Add-AzLocalAVDVM {
         [string] $gatewayResourceId,
         [ValidateSet("Standard", "TrustedLaunch")]
         [string] $SecurityType = "Standard",
-        [uint16] $VMMemoryInMB = $(8GB/1MB),
+        [uint16] $VMMemoryInMB = $(8GB / 1MB),
         [uint16] $VMProcessor = 4
     )
 
@@ -580,7 +580,7 @@ function Add-AzLocalAVDVM {
     $SubscriptionId = (Get-AzContext).Subscription.Id
     $Location = (Get-AzResource -ResourceId $CustomLocationId).Location
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Location: $Location"
-    $Gateway =  (Get-AzStackHCIVMLogicalNetwork -ResourceId $LogicalNetworkId).Subnet.Route.NextHopIPAddress
+    $Gateway = (Get-AzStackHCIVMLogicalNetwork -ResourceId $LogicalNetworkId).Subnet.Route.NextHopIPAddress
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Gateway:`r`n$($Gateway | Out-String)"
     #endregion
 
@@ -597,24 +597,25 @@ function Add-AzLocalAVDVM {
 
     $UnassignedSessionHost = $ExistingSessionHost | Where-Object -FilterScript { [string]::IsNullOrEmpty($_.AssignedUser) }
 
-    $VMNumberToBeCreated = [math]::Min(($FreeVMNb-$UnassignedSessionHost.Count), ($LimitVMNb-$ExistingSessionHost.Count))
+    $VMNumberToBeCreated = [math]::Min(($FreeVMNb - $UnassignedSessionHost.Count), ($LimitVMNb - $ExistingSessionHost.Count))
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VMNumberToBeCreated: $VMNumberToBeCreated"
     #endregion
 
     #region VM Creation
     $VMNames = @()
-    $Jobs = for($Index=1; $Index -le $VMNumberToBeCreated; $Index++) {
+    $Jobs = for ($Index = 1; $Index -le $VMNumberToBeCreated; $Index++) {
         Start-Sleep -Seconds 1
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] $Index/$VMNumberToBeCreated"
 
         #region Template Management
-	    $TimeStamp =  "{0:yyMMddHHmmss}" -f ([System.DateTime]::UtcNow) 
+        $TimeStamp = "{0:yyMMddHHmmss}" -f ([System.DateTime]::UtcNow) 
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$TimeStamp: $TimeStamp"
         $VMName = "vm{0}" -f $TimeStamp
         $VMNames += $VMName
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$VMName: $VMName"
 
         $TemplateParameterObject = @{ 
-	        name             = $VMName
+            name             = $VMName
             location         = $Location
             customLocationId = $customLocationId
             adminUsername    = $adminUsername
@@ -625,26 +626,25 @@ function Add-AzLocalAVDVM {
 
         $SourceTemplateFilePath = Join-Path -Path $PSScriptRoot -ChildPath "template.json"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$SourceTemplateFilePath: $SourceTemplateFilePath"
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$TimeStamp: $TimeStamp"
-	    $TemplateFilePath = $SourceTemplateFilePath -replace ".json$", "_$TimeStamp.json"
+        $TemplateFilePath = $SourceTemplateFilePath -replace ".json$", "_$TimeStamp.json"
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$TemplateFilePath: $TemplateFilePath"
         Copy-Item -Path $SourceTemplateFilePath -Destination $TemplateFilePath
 
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<VMName>', $VMName) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<Location>', $Location) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<Gateway>', $Gateway) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<SubnetId>', $LogicalNetworkId) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<CustomLocationId>', $CustomLocationId) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<adminUsername>', $adminUsername) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<processors>', $VMProcessor) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<memoryMB>', $VMMemoryInMB) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<VMName>', $VMName) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<Location>', $Location) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<Gateway>', $Gateway) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<SubnetId>', $LogicalNetworkId) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<CustomLocationId>', $CustomLocationId) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<adminUsername>', $adminUsername) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<processors>', $VMProcessor) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<memoryMB>', $VMMemoryInMB) | Set-Content -Path $TemplateFilePath
         ((Get-Content -Path $TemplateFilePath -Raw) -replace '<imageReferenceId>', $ImageId) | Set-Content -Path $TemplateFilePath
-	    ((Get-Content -Path $TemplateFilePath -Raw) -replace '<gatewayResourceId>', $gatewayResourceId) | Set-Content -Path $TemplateFilePath
+        ((Get-Content -Path $TemplateFilePath -Raw) -replace '<gatewayResourceId>', $gatewayResourceId) | Set-Content -Path $TemplateFilePath
         #endregion
 
         #region ResourceGroup Deployment
-	    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Starting Resource Group Deployment from '$templateFilePath' ..."
-	    New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroup.ResourceGroupName -TemplateFile $templateFilePath -TemplateParameterObject $TemplateParameterObject -AsJob #-Tag $Tags
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Starting Resource Group Deployment from '$templateFilePath' ..."
+        New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroup.ResourceGroupName -TemplateFile $templateFilePath -TemplateParameterObject $TemplateParameterObject -AsJob #-Tag $Tags
         #$null = Remove-Item -Path $TemplateFilePath -Force
         #endregion
     }
@@ -664,7 +664,7 @@ function Add-AzLocalAVDVM {
             $StackHCIVM = Get-AzStackHCIVMVirtualMachine -ResourceGroupName $ResourceGroup.ResourceGroupName -Name $VMName
             Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$StackHCIVM:`r`n$($StackHCIVM | Out-String)"
             if ($StackHCIVM) {
-                $StackHciClusterVM = $StackHCIVM | Select-Object -Property @{Name = "Name"; Expression = {$_.OSProfileComputerName}}, @{Name = "Location"; Expression = {$ResourceGroup.Location}}, ResourceGroupName
+                $StackHciClusterVM = $StackHCIVM | Select-Object -Property @{Name = "Name"; Expression = { $_.OSProfileComputerName } }, @{Name = "Location"; Expression = { $ResourceGroup.Location } }, ResourceGroupName
                 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$StackHciClusterVM:`r`n$($StackHciClusterVM | Out-String)"
                 $StackHciClusterVM | Register-AzVMEntraIDJoin -PassThru -Verbose | Add-AzVMAVDHybridExtension -HostPool $HostPool
             }
@@ -810,24 +810,24 @@ Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocat
 #endregion
 
 #region VMs/AVD Session Hosts
-$SuccessfulImages = Get-AzStackHCIVMImage -ResourceGroupName $Result.ResourceGroupName | Where-Object -FilterScript {$_.ProvisioningState -eq "Succeeded"}
+$SuccessfulImages = Get-AzStackHCIVMImage -ResourceGroupName $Result.ResourceGroupName | Where-Object -FilterScript { $_.ProvisioningState -eq "Succeeded" }
 #$ImageId = $SuccessfulImages.Id | Out-GridView -OutputMode Single
 $ImageId = $SuccessfulImages.Id | Get-Random
 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageId: $ImageId"
 
 $Parameters = @{
-     LimitVMNb        = $LimitVMNb
-     FreeVMNb         = $FreeVMNb
-     HostPoolId       = $HostPool.Id 
-     CustomLocationId = $LogicalNetwork.ExtendedLocationName 
-     LogicalNetworkId = $LogicalNetwork.Id 
-     ImageId          = $ImageId 
-     KeyVaultId       = $KeyVault.ResourceId 
-     ResourceGroupId  = $ResourceGroup.ResourceId 
-     SecurityType     = $SecurityType
-     VmMemoryInMB     = $VMMemoryInMB
-     VmProcessor      = $VMProcessor
-     Verbose          = $true
+    LimitVMNb        = $LimitVMNb
+    FreeVMNb         = $FreeVMNb
+    HostPoolId       = $HostPool.Id 
+    CustomLocationId = $LogicalNetwork.ExtendedLocationName 
+    LogicalNetworkId = $LogicalNetwork.Id 
+    ImageId          = $ImageId 
+    KeyVaultId       = $KeyVault.ResourceId 
+    ResourceGroupId  = $ResourceGroup.ResourceId 
+    SecurityType     = $SecurityType
+    VmMemoryInMB     = $VMMemoryInMB
+    VmProcessor      = $VMProcessor
+    Verbose          = $true
 }
 
 Add-AzLocalAVDVM @Parameters

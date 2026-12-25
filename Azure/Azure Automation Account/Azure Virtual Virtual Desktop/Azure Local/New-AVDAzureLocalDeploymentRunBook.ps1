@@ -24,7 +24,7 @@ param
     [uint16] $FreeVMNb = 3,
     [ValidateSet("Standard", "TrustedLaunch")]
     [string] $SecurityType = "Standard",
-    [uint16] $VMMemoryInMB = $(8GB/1MB),
+    [uint16] $VMMemoryInMB = $(8GB / 1MB),
     [uint16] $VMProcessor = 4
 )
 
@@ -214,9 +214,9 @@ function New-AzAPIAutomationAccountRuntimeEnvironment {
         [Parameter(Mandatory = $false)]
         [string[]] $Modules = @("Az.Accounts", "Az.Compute", "Az.ConnectedMachine", "Az.DesktopVirtualization", "Az.KeyVault", "Az.Resources", "Az.StackHCI", "Az.StackHCIVM"),
         [Parameter(Mandatory = $false)]
-        [hashtable] $DefaultPackages = @{"Az" = "15.1.0"},
+        [hashtable] $DefaultPackages = @{"Az" = "15.1.0" },
         [Parameter(Mandatory = $false)]
-        [string] $API="2024-10-23"
+        [string] $API = "2024-10-23"
     )
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
@@ -237,13 +237,13 @@ function New-AzAPIAutomationAccountRuntimeEnvironment {
     #region Creating the Runtime Environment
     $Body = @{
         Properties = @{
-            Runtime = @{
+            Runtime         = @{
                 language = "PowerShell"
-                version = $Version
+                version  = $Version
             }
             defaultPackages = $DefaultPackages
         }
-        name = $RuntimeEnvironment
+        name       = $RuntimeEnvironment
     }
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Creating the '$RuntimeEnvironment' Runtime Environment ..."
@@ -273,7 +273,7 @@ function New-AzAPIAutomationAccountRuntimeEnvironment {
     foreach ($Module in $Modules) {
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Adding the '$Module' PowerShell Module to the Runtime Environment ..."
         $LatestPowerShellGalleryModule = Find-Module -Name $Module -Repository PSGallery
-        $NugetPackageName = "{0}.{1}.nupkg" -f $LatestPowerShellGalleryModule.Name.ToLower(),$LatestPowerShellGalleryModule.Version
+        $NugetPackageName = "{0}.{1}.nupkg" -f $LatestPowerShellGalleryModule.Name.ToLower(), $LatestPowerShellGalleryModule.Version
         $Body = @{
             Properties = @{
                 contentLink = @{
@@ -344,7 +344,7 @@ function Set-AzAPIAutomationRunbookRuntimeEnvironment {
         [Microsoft.Azure.Commands.Automation.Model.Runbook] $Runbook,
         [Parameter(Mandatory = $true)]
         [string] $RuntimeEnvironment,
-        [string] $API="2024-10-23"
+        [string] $API = "2024-10-23"
     )
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
@@ -520,7 +520,8 @@ if ($KeyVault) {
     $KeyVaultName = $KeyVault.VaultName
     $VMResourceGroup = Get-AzResourceGroup -Name $VMResourceGroupName
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] We are going to reuse the '$KeyVaultName' KeyVault ..."
-} else {
+}
+else {
     throw "No '$KeyVaultNamePattern' KeyVault found"
 }
 #endregion
@@ -538,7 +539,7 @@ if ($null -eq $HostPool) {
 #endregion
 
 #region Image Management
-$SuccessfulImages = Get-AzStackHCIVMImage -ResourceGroupName $AzLocalResourceGroupData.ResourceGroupName | Where-Object -FilterScript {$_.ProvisioningState -eq "Succeeded"}
+$SuccessfulImages = Get-AzStackHCIVMImage -ResourceGroupName $AzLocalResourceGroupData.ResourceGroupName | Where-Object -FilterScript { $_.ProvisioningState -eq "Succeeded" }
 #$ImageId = $SuccessfulImages.Id | Out-GridView -OutputMode Single
 $ImageId = $SuccessfulImages.Id | Get-Random
 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ImageId: $ImageId"
@@ -551,22 +552,22 @@ if ([string]::IsNullOrEmpty($ImageId)) {
 
 # Link the schedule to the runbook
 $Parameters = @{
-     LimitVMNb        = $LimitVMNb
-     FreeVMNb         = $FreeVMNb
-     HostPoolId       = $HostPool.Id 
-     CustomLocationId = $LogicalNetwork.ExtendedLocationName 
-     LogicalNetworkId = $LogicalNetwork.Id 
-     ImageId          = $ImageId 
-     KeyVaultId       = $KeyVault.ResourceId 
-     ResourceGroupId  = $VMResourceGroup.ResourceId 
-     SecurityType     = $SecurityType
-     VmMemoryInMB     = $VMMemoryInMB
-     VmProcessor      = $VMProcessor
+    LimitVMNb        = $LimitVMNb
+    FreeVMNb         = $FreeVMNb
+    HostPoolId       = $HostPool.Id 
+    CustomLocationId = $LogicalNetwork.ExtendedLocationName 
+    LogicalNetworkId = $LogicalNetwork.Id 
+    ImageId          = $ImageId 
+    KeyVaultId       = $KeyVault.ResourceId 
+    ResourceGroupId  = $VMResourceGroup.ResourceId 
+    SecurityType     = $SecurityType
+    VmMemoryInMB     = $VMMemoryInMB
+    VmProcessor      = $VMProcessor
 }
 $Params = @{
     AutomationAccountName = $AutomationAccount.AutomationAccountName
-    ResourceGroupName = $AutomationAccount.ResourceGroupName
-    Name = $RunbookName 
+    ResourceGroupName     = $AutomationAccount.ResourceGroupName
+    Name                  = $RunbookName 
 }
 Register-AzAutomationScheduledRunbook @Params -ScheduleName $Schedule.Name -Parameters $Parameters
 #endregion
@@ -574,11 +575,11 @@ Register-AzAutomationScheduledRunbook @Params -ScheduleName $Schedule.Name -Para
 #region RBAC Assignments
 #region Automation Account System Assigned Identity
 $RoleAssignments = @(
-    [PSCustomObject]@{RoleDefinitionName = "Azure Stack HCI VM Contributor"; Scope = @($VMResourceGroup.ResourceId, $AzLocalResourceGroupData.ResourceId)}
-    [PSCustomObject]@{RoleDefinitionName = "Azure Connected Machine Resource Administrator"; Scope = @($VMResourceGroup.ResourceId)}
-    [PSCustomObject]@{RoleDefinitionName = "Desktop Virtualization Host Pool Contributor"; Scope = @($HostPool.Id)}
-    [PSCustomObject]@{RoleDefinitionName = "Reader"; Scope = @($KeyVault.ResourceId)}
-    [PSCustomObject]@{RoleDefinitionName = "Key Vault Secrets User"; Scope = @($KeyVault.ResourceId)}
+    [PSCustomObject]@{RoleDefinitionName = "Azure Stack HCI VM Contributor"; Scope = @($VMResourceGroup.ResourceId, $AzLocalResourceGroupData.ResourceId) }
+    [PSCustomObject]@{RoleDefinitionName = "Azure Connected Machine Resource Administrator"; Scope = @($VMResourceGroup.ResourceId) }
+    [PSCustomObject]@{RoleDefinitionName = "Desktop Virtualization Host Pool Contributor"; Scope = @($HostPool.Id) }
+    [PSCustomObject]@{RoleDefinitionName = "Reader"; Scope = @($KeyVault.ResourceId) }
+    [PSCustomObject]@{RoleDefinitionName = "Key Vault Secrets User"; Scope = @($KeyVault.ResourceId) }
     
 )
 
@@ -602,13 +603,11 @@ foreach ($RoleAssignment in $RoleAssignments) {
 #endregion
 #endregion
 
-break
-
 #region Disabling/Enabling Log Verbose Records 
 $Params = @{
     AutomationAccountName = $AutomationAccount.AutomationAccountName
-    ResourceGroupName = $AutomationAccount.ResourceGroupName
-    Name = $RunbookName 
+    ResourceGroupName     = $AutomationAccount.ResourceGroupName
+    Name                  = $RunbookName 
 }
 $null = Set-AzAutomationRunbook @Params -LogVerbose $false # <-- Verbose stream
 #endregion
@@ -617,29 +616,29 @@ $null = Set-AzAutomationRunbook @Params -LogVerbose $false # <-- Verbose stream
 #Start-Sleep -Seconds 30
 #region PowerShell
 $Parameters = @{
-     LimitVMNb        = $LimitVMNb
-     FreeVMNb         = $FreeVMNb
-     HostPoolId       = $HostPool.Id 
-     CustomLocationId = $LogicalNetwork.ExtendedLocationName 
-     LogicalNetworkId = $LogicalNetwork.Id 
-     ImageId          = $ImageId 
-     KeyVaultId       = $KeyVault.ResourceId 
-     ResourceGroupId  = $VMResourceGroup.ResourceId 
-     SecurityType     = $SecurityType
-     VmMemoryInMB     = $VMMemoryInMB
-     VmProcessor      = $VMProcessor
+    LimitVMNb        = $LimitVMNb
+    FreeVMNb         = $FreeVMNb
+    HostPoolId       = $HostPool.Id 
+    CustomLocationId = $LogicalNetwork.ExtendedLocationName 
+    LogicalNetworkId = $LogicalNetwork.Id 
+    ImageId          = $ImageId 
+    KeyVaultId       = $KeyVault.ResourceId 
+    ResourceGroupId  = $VMResourceGroup.ResourceId 
+    SecurityType     = $SecurityType
+    VmMemoryInMB     = $VMMemoryInMB
+    VmProcessor      = $VMProcessor
 }
 $Params = @{
     AutomationAccountName = $AutomationAccount.AutomationAccountName
-    ResourceGroupName = $AutomationAccount.ResourceGroupName
-    Name = $RunbookName 
+    ResourceGroupName     = $AutomationAccount.ResourceGroupName
+    Name                  = $RunbookName 
 }
 $Result = Start-AzAutomationRunbook @Params -Parameters $Parameters
 
 $Params = @{
     AutomationAccountName = $AutomationAccount.AutomationAccountName
-    ResourceGroupName = $AutomationAccount.ResourceGroupName
-    Id = $Result.JobId
+    ResourceGroupName     = $AutomationAccount.ResourceGroupName
+    Id                    = $Result.JobId
 }
 
 While ((Get-AzAutomationJob @Params).Status -notin @("Completed", "Failed")) {
@@ -647,7 +646,7 @@ While ((Get-AzAutomationJob @Params).Status -notin @("Completed", "Failed")) {
 }
 
 #All outputs except Verbose
-(Get-AzAutomationJobOutput @Params | Where-Object -FilterScript { $_.Type -ne "Verbose"}).Summary
+(Get-AzAutomationJobOutput @Params | Where-Object -FilterScript { $_.Type -ne "Verbose" }).Summary
 #All useful Verbose outputs
 #(Get-AzAutomationJobOutput @Params | Where-Object -FilterScript { ($_.Type -eq "Verbose") -and ($_.Summary -notmatch "^Importing|^Exporting|^Loading module")}).Summary
 #endregion
