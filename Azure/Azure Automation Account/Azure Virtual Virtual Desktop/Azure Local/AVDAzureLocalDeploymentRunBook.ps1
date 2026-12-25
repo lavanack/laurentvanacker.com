@@ -92,3 +92,36 @@ catch {
 }
 #endregion
 
+#region Variables
+$AzResourceKeyVault = Get-AzResource -ResourceId $KeyVaultId
+$KeyVault = Get-AzKeyVault -VaultName $AzResourceKeyVault.Name
+$adminUsername = "adminUsername"
+$adminPassword = "adminPassword"
+$adminUsername = $KeyVault | Get-AzKeyVaultSecret -Name $adminUsername -AsPlainText
+Write-Output -InputObject "`$adminUsername: $adminUsername"
+$adminPassword = ($KeyVault | Get-AzKeyVaultSecret -Name $adminPassword).SecretValue
+#Write-Output -InputObject "`$adminPassword: $adminPassword"
+$ResourceGroup = Get-AzResourceGroup -Id $ResourceGroupId
+$SubscriptionId = (Get-AzContext).Subscription.Id
+$Location = (Get-AzResource -ResourceId $CustomLocationId).Location
+Write-Output -InputObject "`$Location: $Location"
+$Gateway =  (Get-AzStackHCIVMLogicalNetwork -ResourceId $LogicalNetworkId).Subnet.Route.NextHopIPAddress
+Write-Output -InputObject "`$Gateway:`r`n$($Gateway | Out-String)"
+#endregion
+
+#region VM/sessionHost Management
+<#
+# Azure Local VMs are discovered through their Arc-enabled machine resources.
+$response = Invoke-AzRestMethod -Method GET -Path "/subscriptions/$subscriptionId/resourceGroups/$($ResourceGroup.ResourceGroupName)/providers/Microsoft.HybridCompute/machines?api-version=2026-07-15"
+$ExistingVMInResourceGroup = ($response.Content | ConvertFrom-Json).value
+$ExistingVMInResourceGroup = $ExistingVMInResourceGroup | Where-Object -FilterScript { $_.Kind -eq "HCI" }
+Write-Output -InputObject "`$ExistingVMInResourceGroup:`r`n$($ExistingVMInResourceGroup | Out-String)"
+#>
+$Hostpool = $HostPoolId | Get-AzWvdHostPool
+$ExistingSessionHost = Get-AzWvdSessionHost -ResourceGroupName $HostPool.ResourceGroupName -HostPoolName $HostPool.Name
+
+$UnassignedSessionHost = $ExistingSessionHost | Where-Object -FilterScript { [string]::IsNullOrEmpty($_.AssignedUser) }
+
+$VMNumberToBeCreated = [math]::Min(($FreeVMNb-$UnassignedSessionHost.Count), ($LimitVMNb-$ExistingSessionHost.Count))
+Write-Output -InputObject "`$VMNumberToBeCreated: $VMNumberToBeCreated"
+#endregion
