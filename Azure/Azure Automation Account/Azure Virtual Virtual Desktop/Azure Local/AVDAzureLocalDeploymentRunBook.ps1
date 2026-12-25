@@ -47,6 +47,232 @@ param (
     [uint16] $VMProcessor = 4
 )
 
+#region Function Definitions
+function Register-AzVMEntraIDJoin {
+    <#
+    .SYNOPSIS
+    Enables the VM agent and installs the Microsoft Entra sign-in extension.
+
+    .DESCRIPTION
+    Updates Azure Local VMs to provision the VM agent, then installs the aadlogin
+    Arc extension using the Microsoft.Azure.ActiveDirectory publisher and the
+    AADLoginForWindows extension type. Objects missing required properties are
+    skipped with a warning. This requests operations but does not verify agent
+    readiness or completed Microsoft Entra join.
+
+    .PARAMETER VM
+    Azure Local VM objects with Name, Location, and ResourceGroupName properties,
+    as returned by Get-AzStackHciClusterVM. The parameter accepts
+    an array, pipeline input, and one object at a time.
+
+    .PARAMETER PassThru
+    Emits the input VM after issuing the update and extension installation commands
+    so it can be piped to Add-AzVMAVDHybridExtension. This is not a readiness
+    or success check.
+
+    .EXAMPLE
+    PS> Get-AzStackHciClusterVM -ResourceGroupName 'rg-az-local-demo' |
+    >> Register-AzVMEntraIDJoin -PassThru -Verbose
+
+    Enables the agent, installs the sign-in extension, and passes each VM onward.
+
+    .INPUTS
+    System.Management.Automation.PSCustomObject
+    VM objects can be supplied through the pipeline.
+
+    .OUTPUTS
+    System.Management.Automation.PSCustomObject
+    Input VM objects when PassThru is specified; otherwise, no success output.
+
+    .NOTES
+    Additional note properties are optional. Nonterminating command errors can
+    still allow the input to be passed through. PassThru is an operation flag,
+    not a success or readiness check.
+    #>
+    [CmdletBinding(PositionalBinding = $false)]
+    param
+    (
+        [Parameter(Mandatory = $True, ValueFromPipeline = $True, ValueFromPipelineByPropertyName = $false)]
+        [PSCustomObject[]] $VM,
+        [switch] $PassThru
+    )
+
+    begin {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'" 
+        $Settings = @{
+            # Supply an empty MDM ID to the sign-in extension.
+            mdmId = ""   
+        }
+    }
+    process {
+        foreach ($CurrentVM in $VM) {
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Processing '$($CurrentVM.Name)' ..."
+            #region Validate required VM note properties
+            $AvailableMembers = ($CurrentVM.PSObject.Properties | Select-Object -ExpandProperty Name)
+            $RequiredMembers = "Name", "Location", "ResourceGroupName"
+            $MissingMembers = $RequiredMembers | Where-Object { $_ -notin $AvailableMembers }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Missing members: $($MissingMembers -join ', ')"
+            if ($MissingMembers) {
+                Write-Warning -Message "Skipping '$($CurrentVM.Name)' because it is missing these required properties: $($MissingMembers -join ', ')"
+                continue
+            }
+            #endregion
+
+            # Provision the VM agent before requesting installation of the sign-in extension.
+            $Parameters = @{
+                ResourceGroupName = $CurrentVM.ResourceGroupName
+                Name              = $CurrentVM.Name
+                ProvisionVMAgent  = $true
+            }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)" 
+            $Result = Update-AzStackHCIVMVirtualMachine @Parameters
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Result:`r`n$($Result | Out-String)" 
+            
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Registering '($CurrentVM.Name)' into EntraID ..."
+            $Parameters = @{
+                Name              = "aadlogin"
+                ResourceGroupName = $CurrentVM.ResourceGroupName
+                MachineName       = $CurrentVM.Name
+                Location          = $CurrentVM.Location
+                Publisher         = "Microsoft.Azure.ActiveDirectory" 
+                ExtensionType     = "AADLoginForWindows" 
+                Settings          = $Settings
+            }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters:`r`n$($Parameters | Out-String)" 
+            $Result = New-AzConnectedMachineExtension @Parameters
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Result:`r`n$($Result | Out-String)" 
+            if ($PassThru) {
+                $CurrentVM
+            }
+
+            <#
+            # Optional manual check of the sign-in extension's provisioning status.
+            $Parameters = @{
+                Name = "aadlogin"
+                ResourceGroupName = $CurrentVM.ResourceGroupName
+                MachineName = $CurrentVM.Name
+            }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Checking '($CurrentVM.Name)' EntraID Registration ..."
+            Get-AzConnectedMachineExtension @Parameters           
+            #>
+        }
+    }
+    end {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'" 
+    }
+
+}
+
+function Add-AzVMAVDHybridExtension {
+    <#
+    .SYNOPSIS
+    Installs the Azure Virtual Desktop CloudDeviceExtension on Azure Local VMs.
+
+    .DESCRIPTION
+    Reuses an unexpired host pool registration token or creates one valid for one day,
+    then passes it to CloudDeviceExtension as a protected setting. Sets isCloudDevice
+    to false for Azure Local session hosts, retrieves the extension resource, and opens
+    the host pool in the Azure portal. Does not wait for session host availability.
+
+    .PARAMETER VM
+    Azure Local VM objects with Name, Location, and ResourceGroupName properties.
+    The parameter accepts pipeline input and arrays, optionally
+    from Register-AzVMEntraIDJoin.
+
+    .PARAMETER HostPool
+    Existing pooled Azure Virtual Desktop host pool returned by Get-AzWvdHostPool.
+    Its Name and ResourceGroupName identify where registration information is created.
+
+    .EXAMPLE
+    PS> $HostPool = Get-AzWvdHostPool -ResourceGroupName 'rg-avd-demo' -Name 'hp-demo'
+    PS> Get-AzStackHciClusterVM -ResourceGroupName 'rg-az-local-demo' |
+    >> Add-AzVMAVDHybridExtension -HostPool $HostPool -Verbose
+
+    Installs the AVD extension and opens the host pool for status inspection.
+    The VMs must already satisfy the sign-in and VM agent prerequisites.
+
+    .INPUTS
+    System.Management.Automation.PSCustomObject
+    VM objects can be supplied through the pipeline.
+
+    .OUTPUTS
+    System.Object
+    Objects emitted by the connected machine extension creation and retrieval commands.
+
+    .NOTES
+    The begin block creates or retrieves one host pool registration token for the
+    complete pipeline invocation. Treat tokens as secrets; they are passed only
+    through protected extension settings and are masked in verbose output.
+    Extension output and opening the portal do not prove registration or guest
+    readiness.
+    #>
+    [CmdletBinding(PositionalBinding = $false)]
+    param
+    (
+        [Parameter(Mandatory = $True, ValueFromPipeline = $True, ValueFromPipelineByPropertyName = $false)]
+        [PSCustomObject[]] $VM,
+        [Parameter(Mandatory = $True)]
+        [Microsoft.Azure.PowerShell.Cmdlets.DesktopVirtualization.Models.HostPool] $HostPool
+    )
+
+    begin {
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$HostPool: `r`n$($HostPool | Out-String)"
+
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Checking for an existing Registration Token "
+        $RegistrationToken = Get-AzWvdRegistrationInfo -ResourceGroupName $HostPool.ResourceGroupName -HostPoolName $HostPool.Name
+
+        if (-not($RegistrationToken) -or ($RegistrationToken.ExpirationTime -le [system.datetime]::Now)) {
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Creating a new Registration Token "
+            #region Create a host pool registration token valid for one day
+            $RegistrationInfoExpirationTime = (Get-Date).ToUniversalTime().AddDays(1)
+            try {
+                $RegistrationToken = New-AzWvdRegistrationInfo -ResourceGroupName $HostPool.ResourceGroupName -HostPoolName $HostPool.Name -ExpirationTime $RegistrationInfoExpirationTime -ErrorAction Stop
+            }
+            catch {
+                Write-Error -ErrorRecord $_
+                throw
+            }
+            #endregion
+        }
+    }
+    process {
+        foreach ($CurrentVM in $VM) {
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Processing '$($CurrentVM.Name)' ..."
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$CurrentVM: `r`n$($CurrentVM | Out-String)"
+            #region Validate required VM note properties
+            $AvailableMembers = ($CurrentVM.PSObject.Properties | Select-Object -ExpandProperty Name)
+            $RequiredMembers = "Name", "Location", "ResourceGroupName"
+            $MissingMembers = $RequiredMembers | Where-Object { $_ -notin $AvailableMembers }
+            if ($MissingMembers) {
+                Write-Warning -Message "Skipping '$($CurrentVM.Name)' because it is missing these required properties: $($MissingMembers -join ', ')"
+                continue
+            }
+            #endregion
+
+            #region Install the CloudDeviceExtension for Azure Local session hosts
+            # Keep the registration token in protected settings rather than public settings.
+            $settings = @{ isCloudDevice = $false }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$settings: `r`n$($settings | Out-String)"
+            $protectedSettings = @{ registrationToken = $RegistrationToken.Token }
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Protected settings configured for '$($CurrentVM.Name)' with a registration token."
+
+            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Installing the CloudDevice Extension on '$($CurrentVM.Name)' ..."
+            New-AzConnectedMachineExtension -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension' -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Location $CurrentVM.Location -Publisher 'Microsoft.AzureVirtualDesktop' -ExtensionType 'CloudDeviceExtension' -Setting $settings -ProtectedSetting $protectedSettings -verbose
+            Get-AzConnectedMachineExtension -ResourceGroupName $CurrentVM.ResourceGroupName -MachineName $CurrentVM.Name -Name 'Microsoft.AzureVirtualDesktop.CloudDeviceExtension'
+            #endregion
+        }
+    }
+    end {
+        #region Open the host pool for manual session host status inspection
+        $subscriptionId = (Get-AzContext).Subscription.Id
+        Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $HostPool.ResourceGroupName, $HostPool.Name)
+        #endregion 
+        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+    }
+}
+
+#endregion
 
 #region Parameters
 Write-Output -InputObject "`$LimitVMNb: $LimitVMNb"
