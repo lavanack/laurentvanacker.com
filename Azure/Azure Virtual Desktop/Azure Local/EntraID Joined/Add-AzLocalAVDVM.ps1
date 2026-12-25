@@ -708,7 +708,7 @@ else {
     $Result = $AzLocalResourceGroup | Select-Object -Property ResourceGroupName, Location, @{Name = "Succeeded"; Expression = { $true } }
 }
 Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Result:`r`n$($Result | Out-String)"
-$ResourceGroupName = $Result.ResourceGroupName
+#$ResourceGroupName = $Result.ResourceGroupName
 $LogicalNetworkName = "localbox-vm-lnet-vlan200"
 $LogicalNetwork = Get-AzStackHCIVMLogicalNetwork -ResourceGroupName $Result.ResourceGroupName -Name $LogicalNetworkName -ErrorAction Ignore
 #endregion
