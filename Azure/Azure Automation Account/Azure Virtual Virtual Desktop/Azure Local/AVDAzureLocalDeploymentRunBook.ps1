@@ -130,14 +130,14 @@ Write-Output -InputObject "`$VMNumberToBeCreated: $VMNumberToBeCreated"
 $VMNames = @()
 $Jobs = for ($Index = 1; $Index -le $VMNumberToBeCreated; $Index++) {
     Start-Sleep -Seconds 1
-    Write-Output -InputObject "$Index/$VMNumberToBeCreated"
-
+    Write-Verbose -Message "$Index/$VMNumberToBeCreated"
+    
     #region Template Management
     $TimeStamp = "{0:yyMMddHHmmss}" -f ([System.DateTime]::UtcNow) 
-    Write-Output -InputObject "`$TimeStamp: $TimeStamp"
+    Write-Verbose -Message "`$TimeStamp: $TimeStamp"
     $VMName = "vm{0}" -f $TimeStamp
     $VMNames += $VMName
-    Write-Output -InputObject "`$VMName: $VMName"
+    Write-Verbose -Message "`$VMName: $VMName"
 
     $TemplateParameterObject = @{ 
         name             = $VMName
@@ -147,12 +147,12 @@ $Jobs = for ($Index = 1; $Index -le $VMNumberToBeCreated; $Index++) {
         adminPassword    = $adminPassword
         securityType     = $SecurityType
     }
-    Write-Output -InputObject "`$TemplateParameterObject:`r`n$($TemplateParameterObject | Out-String)"
+    Write-Verbose -Message "`$TemplateParameterObject:`r`n$($TemplateParameterObject | Out-String)"
 
     $SourceTemplateFilePath = "https://raw.githubusercontent.com/lavanack/laurentvanacker.com/master/Azure/Azure%20Virtual%20Desktop/Azure%20Local/EntraID%20Joined/template.json"
-    Write-Output -InputObject "`$SourceTemplateFilePath: $SourceTemplateFilePath"
+    Write-Verbose -Message "`$SourceTemplateFilePath: $SourceTemplateFilePath"
     $TemplateFilePath = Join-Path -Path $env:TEMP -ChildPath $((Split-Path -Path $SourceTemplateFilePath -Leaf) -replace ".json$", "_$TimeStamp.json")
-    Write-Output -InputObject "`$TemplateFilePath: $TemplateFilePath"
+    Write-Verbose -Message "`$TemplateFilePath: $TemplateFilePath"
     Invoke-RestMethod -Uri $SourceTemplateFilePath -OutFile $TemplateFilePath
 
     ((Get-Content -Path $TemplateFilePath -Raw) -replace '<VMName>', $VMName) | Set-Content -Path $TemplateFilePath
@@ -168,9 +168,9 @@ $Jobs = for ($Index = 1; $Index -le $VMNumberToBeCreated; $Index++) {
     #endregion
 
     #region ResourceGroup Deployment
-    Write-Output -InputObject "Starting Resource Group Deployment from '$templateFilePath' ..."
+    Write-Verbose -Message "Starting Resource Group Deployment from '$templateFilePath' ..."
     New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroup.ResourceGroupName -TemplateFile $templateFilePath -TemplateParameterObject $TemplateParameterObject -AsJob #-Tag $Tags
-    $null = Remove-Item -Path $TemplateFilePath -Force
+    #$null = Remove-Item -Path $TemplateFilePath -Force
     #endregion
 }
 if ($Jobs) {
