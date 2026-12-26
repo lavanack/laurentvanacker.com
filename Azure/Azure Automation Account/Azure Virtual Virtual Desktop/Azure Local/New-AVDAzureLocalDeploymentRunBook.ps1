@@ -609,7 +609,7 @@ $Params = @{
     ResourceGroupName     = $AutomationAccount.ResourceGroupName
     Name                  = $RunbookName 
 }
-$null = Set-AzAutomationRunbook @Params -LogVerbose $true # <-- Verbose stream
+$null = Set-AzAutomationRunbook @Params -LogVerbose $false # <-- Verbose stream
 #endregion
 
 #region Test
