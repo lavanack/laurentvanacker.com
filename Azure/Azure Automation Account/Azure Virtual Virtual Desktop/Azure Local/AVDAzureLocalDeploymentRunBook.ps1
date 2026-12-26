@@ -264,10 +264,6 @@ function Add-AzVMAVDHybridExtension {
         }
     }
     end {
-        #region Open the host pool for manual session host status inspection
-        $subscriptionId = (Get-AzContext).Subscription.Id
-        Start-Process $("https://portal.azure.com/#@{0}/resource/subscriptions/{1}/resourceGroups/{2}/providers/Microsoft.DesktopVirtualization/hostpools/{3}" -f $((Get-AzTenant).Domains[-1]), $SubscriptionId, $HostPool.ResourceGroupName, $HostPool.Name)
-        #endregion 
         Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
     }
 }
