@@ -112,5 +112,5 @@ $env:AZCOPY_CONCURRENCY_VALUE = ""
 #endregion
 
 #region Set Storage Account Configuration
-$null = Set-AzStorageAccount -ResourceGroupName $ResourceGroupName -Name $StorageAccountName -PublicNetworkAccess Disabled -AllowSharedKeyAccess $false
+#$null = Set-AzStorageAccount -ResourceGroupName $ResourceGroupName -Name $StorageAccountName -PublicNetworkAccess Disabled -AllowSharedKeyAccess $false
 #endregion
