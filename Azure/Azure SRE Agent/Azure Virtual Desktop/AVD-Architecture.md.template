@@ -18,7 +18,7 @@ This document describes the expected architecture and operational boundaries of 
 | AVD control-plane resource group | `$AVDResourceGroupName`                                                         |
 | Session host resource group      | `$SessionHostResourceGroupName`                                                 |
 | Monitoring resource group        | `$MonitoringResourceGroupName`                                                  |
-| Profile storage resource group   | `$StorageResourceGroup`                                                         |
+| Profile storage resource group   | `$StorageResourceGroupName`                                                         |
 | Network resource group           | `$NetworkResourceGroupName`                                                     |
 | Service owner                    | Virtual Workspace Operations (fictional)                                        |
 | Business hours                   | Monday-Friday, 08:00-18:00 Europe/Paris                                         |
