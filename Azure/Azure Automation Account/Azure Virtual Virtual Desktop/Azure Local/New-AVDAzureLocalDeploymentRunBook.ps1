@@ -612,6 +612,8 @@ $Params = @{
 $null = Set-AzAutomationRunbook @Params -LogVerbose $false # <-- Verbose stream
 #endregion
 
+break 
+
 #region Test
 #Start-Sleep -Seconds 30
 #region PowerShell
