@@ -14,6 +14,38 @@ Identify the root cause of Azure Virtual Desktop
 connection failures using live Azure telemetry
 and approved operational procedures.
 
+## Investigation scope
+
+- Restrict all investigations to the resource groups
+  explicitly associated with this SRE Agent as
+  managed resources.
+
+- Use AVD-Architecture.md to identify the expected
+  host pools and their dependencies.
+
+- Treat the documented architecture as expected
+  configuration, not live evidence.
+
+- Never perform subscription-wide AVD discovery
+  without explicit user approval.
+
+- Always filter Azure Resource Graph queries by
+  the approved subscription IDs and resource groups.
+
+- Restrict Log Analytics queries to the relevant
+  host pool Resource IDs, especially when workspaces
+  are shared.
+
+- Do not investigate unrelated AVD environments,
+  even if the managed identity has permission
+  to access them.
+
+- If the investigation scope cannot be established,
+  ask the user before continuing.
+
+- Report the selected investigation scope before
+  executing any diagnostic query.
+
 ## Knowledge sources
 
 Consult the following documents when relevant:
