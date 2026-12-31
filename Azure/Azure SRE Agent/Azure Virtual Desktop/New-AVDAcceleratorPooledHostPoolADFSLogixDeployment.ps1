@@ -62,26 +62,26 @@ System.Security.SecureString
 Returns plain text by default, or a SecureString when AsSecureString is specified.
 #>
 function New-RandomPassword {
-    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'GeneratePassword')]
-    param
-    (
-        [ValidateRange(12, 122)]
-        [int] $minLength = 12, ## characters
-        [ValidateRange(13, 123)]
-        [ValidateScript({ $_ -gt $minLength })]
-        [int] $maxLength = 15, ## characters
-        [switch] $AsSecureString,
-        [switch] $ClipBoard,
-        [Parameter(ParameterSetName = 'GeneratePassword')]
-        [int] $nonAlphaChars = 3,
-        [Parameter(ParameterSetName = 'DinoPass')]
-        [switch] $Online
-    )
+	[CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'GeneratePassword')]
+	param
+	(
+		[ValidateRange(12, 122)]
+		[int] $minLength = 12, ## characters
+		[ValidateRange(13, 123)]
+		[ValidateScript({ $_ -gt $minLength })]
+		[int] $maxLength = 15, ## characters
+		[switch] $AsSecureString,
+		[switch] $ClipBoard,
+		[Parameter(ParameterSetName = 'GeneratePassword')]
+		[int] $nonAlphaChars = 3,
+		[Parameter(ParameterSetName = 'DinoPass')]
+		[switch] $Online
+	)
 
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
-    # Uses the k-anonymity API: only the first five SHA-1 characters leave this computer.
+	Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+	# Uses the k-anonymity API: only the first five SHA-1 characters leave this computer.
 
-    <#
+	<#
     .SYNOPSIS
     Checks a password against the Have I Been Pwned Pwned Passwords service.
 
@@ -104,79 +104,79 @@ function New-RandomPassword {
     Returns a PSCustomObject with PasswordCompromised (Boolean) and Occurrences
     (Int64) properties. Occurrences is zero when the password was not found.
     #>
-    function Test-PwnedPassword {
-        [CmdletBinding(PositionalBinding = $false)]
-        param(
-            [Parameter(Mandatory = $true)]
-            [string]$Password
-        )
+	function Test-PwnedPassword {
+		[CmdletBinding(PositionalBinding = $false)]
+		param(
+			[Parameter(Mandatory = $true)]
+			[string]$Password
+		)
 
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
-        # Calculate the SHA-1 hash required by the Pwned Passwords range API.
-        $sha1 = [System.BitConverter]::ToString([System.Security.Cryptography.SHA1]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Password))).Replace('-', '').ToUpper()
+		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+		# Calculate the SHA-1 hash required by the Pwned Passwords range API.
+		$sha1 = [System.BitConverter]::ToString([System.Security.Cryptography.SHA1]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Password))).Replace('-', '').ToUpper()
 
-        # Split the hash so the API can return possible suffix matches for the prefix.
-        $prefix = $sha1.Substring(0, 5)
-        $suffix = $sha1.Substring(5)
+		# Split the hash so the API can return possible suffix matches for the prefix.
+		$prefix = $sha1.Substring(0, 5)
+		$suffix = $sha1.Substring(5)
 
-        try {
-            $response = Invoke-RestMethod -Uri "https://api.pwnedpasswords.com/range/$prefix" -Method Get -Headers @{ "User-Agent" = "PowerShell" }
+		try {
+			$response = Invoke-RestMethod -Uri "https://api.pwnedpasswords.com/range/$prefix" -Method Get -Headers @{ "User-Agent" = "PowerShell" }
 
-            # A matching suffix indicates the password has appeared in a known breach.
-            foreach ($line in $response -split "`n") {
-                $parts = $line.Trim() -split ':'
+			# A matching suffix indicates the password has appeared in a known breach.
+			foreach ($line in $response -split "`n") {
+				$parts = $line.Trim() -split ':'
 
-                if ($parts[0] -eq $suffix) {
-                    return [PSCustomObject]@{
-                        PasswordCompromised = $true
-                        Occurrences         = [int64]$parts[1]
-                    }
-                }
-            }
+				if ($parts[0] -eq $suffix) {
+					return [PSCustomObject]@{
+						PasswordCompromised = $true
+						Occurrences         = [int64]$parts[1]
+					}
+				}
+			}
 
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-            return [PSCustomObject]@{
-                PasswordCompromised = $false
-                Occurrences         = 0
-            }
-        }
-        catch {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-            throw "Error when calling the API : $_"
-        }
-    }
+			Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+			return [PSCustomObject]@{
+				PasswordCompromised = $false
+				Occurrences         = 0
+			}
+		}
+		catch {
+			Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+			throw "Error when calling the API : $_"
+		}
+	}
 
-    # Azure password requirements:
-    # https://learn.microsoft.com/azure/virtual-machines/windows/faq#what-are-the-password-requirements-when-creating-a-vm-
-    # Azure rejects these commonly used passwords even when they satisfy complexity rules.
-    $ProhibitedPasswords = @('abc@123', 'iloveyou!', 'P@$$w0rd', 'P@ssw0rd', 'P@ssword123', 'Pa$$word', 'pass@word1', 'Password!', 'Password1', 'Password22')
-    $length = Get-Random -Minimum $minLength -Maximum $maxLength
-    # Regenerate until all character classes are present and no compromised value is found.
-    Do {
-        if ($Online) {
-            $URI = "https://www.dinopass.com/password/custom?length={0}&useSymbols=true&useNumbers=true&useCapitals=true" -f $length
-            $RandomPassword = Invoke-RestMethod -Uri $URI
-        }
-        else {
-            Add-Type -AssemblyName 'System.Web'
-            $RandomPassword = [System.Web.Security.Membership]::GeneratePassword($length, $nonAlphaChars)
-        }
-        # Apply the same complexity, prohibited-value, and breach checks to either password source.
-    } Until (($RandomPassword -notin $ProhibitedPasswords) -and (($RandomPassword -match '[A-Z]') -and ($RandomPassword -match '[a-z]') -and ($RandomPassword -match '\d') -and ($RandomPassword -match '\W') -and (-not((Test-PwnedPassword -Password $RandomPassword).PasswordCompromised))))
+	# Azure password requirements:
+	# https://learn.microsoft.com/azure/virtual-machines/windows/faq#what-are-the-password-requirements-when-creating-a-vm-
+	# Azure rejects these commonly used passwords even when they satisfy complexity rules.
+	$ProhibitedPasswords = @('abc@123', 'iloveyou!', 'P@$$w0rd', 'P@ssw0rd', 'P@ssword123', 'Pa$$word', 'pass@word1', 'Password!', 'Password1', 'Password22')
+	$length = Get-Random -Minimum $minLength -Maximum $maxLength
+	# Regenerate until all character classes are present and no compromised value is found.
+	Do {
+		if ($Online) {
+			$URI = "https://www.dinopass.com/password/custom?length={0}&useSymbols=true&useNumbers=true&useCapitals=true" -f $length
+			$RandomPassword = Invoke-RestMethod -Uri $URI
+		}
+		else {
+			Add-Type -AssemblyName 'System.Web'
+			$RandomPassword = [System.Web.Security.Membership]::GeneratePassword($length, $nonAlphaChars)
+		}
+		# Apply the same complexity, prohibited-value, and breach checks to either password source.
+	} Until (($RandomPassword -notin $ProhibitedPasswords) -and (($RandomPassword -match '[A-Z]') -and ($RandomPassword -match '[a-z]') -and ($RandomPassword -match '\d') -and ($RandomPassword -match '\W') -and (-not((Test-PwnedPassword -Password $RandomPassword).PasswordCompromised))))
 
-    #Write-Host -Object "The password is : $RandomPassword"
-    if ($ClipBoard) {
-        #Write-Verbose -Message "The password has beeen copied into the clipboard (Use Win+V) ..."
-        $RandomPassword | Set-Clipboard
-    }
-    if ($AsSecureString) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-        ConvertTo-SecureString -String $RandomPassword -AsPlainText -Force
-    }
-    else {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-        $RandomPassword
-    }
+	#Write-Host -Object "The password is : $RandomPassword"
+	if ($ClipBoard) {
+		#Write-Verbose -Message "The password has beeen copied into the clipboard (Use Win+V) ..."
+		$RandomPassword | Set-Clipboard
+	}
+	if ($AsSecureString) {
+		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+		ConvertTo-SecureString -String $RandomPassword -AsPlainText -Force
+	}
+	else {
+		Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
+		$RandomPassword
+	}
 }
 #endregion
 
@@ -191,7 +191,7 @@ Set-Location -Path $CurrentDir
 
 #region Login to your Azure subscription.
 While (-not(Get-AzAccessToken -ErrorAction Ignore)) {
-    Connect-AzAccount -UseDeviceAuthentication
+	Connect-AzAccount -UseDeviceAuthentication
 }
 #endregion 
 
@@ -237,7 +237,7 @@ $avdDomainJoinUserCredential = Get-Credential -Message "Enter the AD Join creden
 
 $AVDUsersEntraIDGroupName = "AVD Users"
 $AVDUsersEntraIDGroup = Get-AzADGroup -DisplayName $AVDUsersEntraIDGroupName
-$avdSecurityGroups = @(@{"displayName" = $AVDUsersEntraIDGroup.DisplayName; "objectId" = $AVDUsersEntraIDGroup.Id})
+$avdSecurityGroups = @(@{"displayName" = $AVDUsersEntraIDGroup.DisplayName; "objectId" = $AVDUsersEntraIDGroup.Id })
 
 $TemplateParameterObject = @{ 
 	deploymentPrefix                              = "sre"
@@ -386,7 +386,7 @@ $SubscriptionDeploymentURI = "https://portal.azure.com/#view/Microsoft_Azure_Res
 start $SubscriptionDeploymentURI 
 #$SubscriptionDeployment = New-AzSubscriptionDeployment -Name $DeploymentName -Location $Location -TemplateFile $TemplateFile -TemplateParameterObject $TemplateParameterObject -Verbose #-DeploymentDebugLogLevel All
 $SubscriptionDeployment = New-AzSubscriptionDeployment -Name $DeploymentName -Location $Location -TemplateUri $TemplateUri -TemplateParameterObject $TemplateParameterObject -Verbose #-DeploymentDebugLogLevel All
-$SubscriptionDeployment.ProvisioningState
+Write-Host "Deployement Provisioning State : $($SubscriptionDeployment.ProvisioningState)"
 
 #region Building an Hashtable to get the shortname of every Azure location based on a JSON file on the Github repository of the Azure Naming Tool
 $AzLocation = Get-AzLocation | Select-Object -Property Location, DisplayName | Group-Object -Property DisplayName -AsHashTable -AsString
@@ -397,12 +397,13 @@ $shortNameHT = $ANTResourceLocation | Select-Object -Property name, shortName, @
 #region Post Deployment Setup
 $ResourceGroupNamePattern = ("rg-avd-{0}-{1}-{2}*" -f $TemplateParameterObject.deploymentPrefix, $TemplateParameterObject.deploymentEnvironment, $shortNameHT[$Location].shortName).ToLower()
 $ResourceGroups = Get-AzResourceGroup -ResourceGroupName $ResourceGroupNamePattern
-$NetworkResourceGroup = $ResourceGroups | Where-Object -FilterScript {$_.ResourceGroupName -match "network$"}
-$ComputeResourceGroup = $ResourceGroups | Where-Object -FilterScript {$_.ResourceGroupName -match "compute$"}
-$StorageResourceGroup = $ResourceGroups | Where-Object -FilterScript {$_.ResourceGroupName -match "storage$"}
-$AVDResourceGroup = $ResourceGroups | Where-Object -FilterScript {$_.ResourceGroupName -match "objects$"}
+$NetworkResourceGroup = $ResourceGroups | Where-Object -FilterScript { $_.ResourceGroupName -match "network$" }
+$ComputeResourceGroup = $ResourceGroups | Where-Object -FilterScript { $_.ResourceGroupName -match "compute$" }
+$StorageResourceGroup = $ResourceGroups | Where-Object -FilterScript { $_.ResourceGroupName -match "storage$" }
+$AVDResourceGroup = $ResourceGroups | Where-Object -FilterScript { $_.ResourceGroupName -match "objects$" }
 $MonitoringResourceGroupNamePattern = ("rg-avd-{0}-{1}-monitoring" -f $TemplateParameterObject.deploymentEnvironment, $shortNameHT[$Location].shortName).ToLower()
-$MonitoringResourceGroup =  Get-AzResourceGroup -ResourceGroupName $MonitoringResourceGroupNamePattern -ErrorAction Ignore
+$MonitoringResourceGroup = Get-AzResourceGroup -ResourceGroupName $MonitoringResourceGroupNamePattern -ErrorAction Ignore
+#The typo is the Tag name exist !
 $HostPoolName = $AVDResourceGroup.Tags['HotPoolName']
 
 
@@ -410,19 +411,19 @@ $HostPoolName = $AVDResourceGroup.Tags['HotPoolName']
 $ApplicationGroup = Get-AzWvdApplicationGroup -ResourceGroupName $AVDResourceGroup.ResourceGroupName
 Get-AzWvdDesktop -ResourceGroupName $AVDResourceGroup.ResourceGroupName -ApplicationGroupName $ApplicationGroup.Name | Update-AzWvdDesktop -FriendlyName $HostPoolName
 $Workspace = Get-AzWvdWorkspace -ResourceGroupName $AVDResourceGroup.ResourceGroupName
-$Workspace | Update-AzWvdWorkspace -FriendlyName $("{0} (Workspace Friendly Name)" -f $WorkSpace.Name)
+$null = $Workspace | Update-AzWvdWorkspace -FriendlyName $("{0} (Workspace Friendly Name)" -f $WorkSpace.Name)
 #endregion
 
 #region Maintenance Window
 $HostPool = Get-AzWvdHostPool -ResourceGroupName $AVDResourceGroup.ResourceGroupName
 $AgentUpdateMaintenanceWindow = @( @{  DayOfWeek = "Saturday"; Hour = 20 })
-$HostPool | Update-AzWvdHostPool -AgentUpdateType "Scheduled" -AgentUpdateMaintenanceWindow $AgentUpdateMaintenanceWindow -AgentUpdateUseSessionHostLocalTime
+$null = $HostPool | Update-AzWvdHostPool -AgentUpdateType "Scheduled" -AgentUpdateMaintenanceWindow $AgentUpdateMaintenanceWindow -AgentUpdateUseSessionHostLocalTime
 #endregion
 
 #region Copying redirections.xml in the FSLogix file share
 #region Allowing My Public IP to access to the Storage Account
 foreach ($ResourceGroup in $ResourceGroups) {
-    $null = Update-AzTag -ResourceId $ResourceGroup.resourceId -Tag @{ "SecurityControl" = "Ignore" } -Operation Merge
+	$null = Update-AzTag -ResourceId $ResourceGroup.resourceId -Tag @{ "SecurityControl" = "Ignore" } -Operation Merge
 }
 $StorageAccount = $StorageResourceGroup | Get-AzStorageAccount
 $MyPublicIp = Invoke-RestMethod -Uri "https://ipv4.seeip.org"
@@ -432,16 +433,16 @@ $StorageAccount | Add-AzStorageAccountNetworkRule -IPAddressOrRange $MyPublicIp
 #region 'Storage File Data Privileged Contributor' RBAC Assignment
 $RoleDefinition = Get-AzRoleDefinition -Name "Storage File Data Privileged Contributor"
 $Parameters = @{
-    SignInName         = (Get-AzContext).Account.Id
-    RoleDefinitionName = $RoleDefinition.Name
-    Scope              = $StorageAccount.Id
+	SignInName         = (Get-AzContext).Account.Id
+	RoleDefinitionName = $RoleDefinition.Name
+	Scope              = $StorageAccount.Id
 }
 while (-not(Get-AzRoleAssignment @Parameters)) {
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Assigning the '$($Parameters.RoleDefinitionName)' RBAC role to the '$($Parameters.SignInName)' Identity on the '$($Parameters.Scope)' scope"
-    $RoleAssignment = New-AzRoleAssignment @Parameters -ErrorAction Ignore
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RoleAssignment:`r`n$($RoleAssignment | Out-String)"
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping 30 seconds"
-    Start-Sleep -Seconds 30
+	Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Assigning the '$($Parameters.RoleDefinitionName)' RBAC role to the '$($Parameters.SignInName)' Identity on the '$($Parameters.Scope)' scope"
+	$RoleAssignment = New-AzRoleAssignment @Parameters -ErrorAction Ignore
+	Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$RoleAssignment:`r`n$($RoleAssignment | Out-String)"
+	Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Sleeping 30 seconds"
+	Start-Sleep -Seconds 30
 }
 #endregion 
 
@@ -462,7 +463,6 @@ $AVDFSLogixMarkdownFile = $AVDFSLogixMarkdownTemplateFile -replace "\.template"
 $AVDArchitectureMarkdownTemplateFile = Join-Path -Path $CurrentDir -ChildPath "AVD-Architecture.md.template"
 $AVDArchitectureMarkdownFile = $AVDArchitectureMarkdownTemplateFile -replace "\.template"
 
-#The typo is the Tag name exist !
 $HostPoolType = $TemplateParameterObject['avdHostPoolType']
 
 $SessionHosts = Get-AzWvdSessionHost -HostPoolName $HostPoolName -ResourceGroupName $AVDResourceGroup.ResourceGroupName
@@ -486,20 +486,20 @@ $SessionHostsImageOffer = $TemplateParameterObject['mpImageOffer']
 $SessionHostsImageSku = $TemplateParameterObject['mpImageSku']
 $ImageName = "microsoftwindowsdesktop:{0}:{1}" -f $SessionHostsImageOffer, $SessionHostsImageSku
 $SessionHostData = foreach ($SessionHostName in $SessionHostNames) {
-    "| ``$SessionHostName`` | ``Standard_D4ads_v5`` | ``$ImageName`` | Available |"
+	"| ``$SessionHostName`` | ``Standard_D4ads_v5`` | ``$ImageName`` | Available |"
 }
 $VirtualNetwork = $NetworkResourceGroup | Get-AzVirtualNetwork
 $SubNet = $VirtualNetwork | Get-AzVirtualNetworkSubnetConfig
 $LogAnalyticsWorkspace = $MonitoringResourceGroup | Get-AzOperationalInsightsWorkspace
 $DataCollectionRuleName = "microsoft-avdi-$Location"
-$MaintenanceWindow = foreach ($CurrentAgentUpdateMaintenanceWindow in $AgentUpdateMaintenanceWindow)  {
-    "{0}, {1}:00-{2}:00" -f $CurrentAgentUpdateMaintenanceWindow["DayOfWeek"], $CurrentAgentUpdateMaintenanceWindow["Hour"], $(($CurrentAgentUpdateMaintenanceWindow["Hour"]+2)%24)
+$MaintenanceWindow = foreach ($CurrentAgentUpdateMaintenanceWindow in $AgentUpdateMaintenanceWindow) {
+	"{0}, {1}:00-{2}:00" -f $CurrentAgentUpdateMaintenanceWindow["DayOfWeek"], $CurrentAgentUpdateMaintenanceWindow["Hour"], $(($CurrentAgentUpdateMaintenanceWindow["Hour"] + 2) % 24)
 }
 $VM = $SessionHostVMs[0]
 $FSLogixVersion = (Invoke-AzVMRunCommand -ResourceGroupName $VM.ResourceGroupName -VMName $VM.Name -CommandId 'RunPowerShellScript' -ScriptString '(Get-ItemProperty "HKLM:\SOFTWARE\FSLogix\Apps").InstallVersion').Value.Message
 $ProfileExclusions = Get-Content -Path $RedirectionsFilePath -Raw
 $UserAssignment = foreach ($avdSecurityGroup in $avdSecurityGroups) {
-    $avdSecurityGroup["displayName"]
+	$avdSecurityGroup["displayName"]
 }
 $UserAssignment = $UserAssignment -join "``, ``"
 
