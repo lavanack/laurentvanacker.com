@@ -18,6 +18,28 @@ of the Sample Code.
 
 #requires -Version 5 #-Modules Az.Accounts
 
+<#
+.SYNOPSIS
+Deploys a sample Azure SRE Agent for Azure Virtual Desktop.
+.DESCRIPTION
+Creates an agent, its resource group, Log Analytics workspace and Application
+Insights resource, and configures role assignments. After provisioning, the
+script opens the agent portal and imports local knowledge documents and skills.
+
+Before running, review the Location and TargetResourceGroupName variables in
+the main section. The resource group name can use a wildcard when resolved by
+Get-AzResourceGroup. Knowledge Base and Skills paths are relative to this script.
+.NOTES
+Requires an authenticated Azure context, the Az.Accounts and Az.Resources
+modules, access to the Azure Naming Tool files on GitHub, and permissions to
+create resources, register providers, and assign roles.
+
+Running or dot-sourcing this script performs Azure operations. It also changes
+the current location, updates the process Az configuration, clears the error
+history, and opens a browser. Resources may remain if deployment fails.
+Verbose output can include sensitive request data and authorization headers;
+handle captured output accordingly.
+#>
 [CmdletBinding(PositionalBinding = $false)]
 param
 (
@@ -25,6 +47,46 @@ param
 
 #region Function definitions
 function New-AzAVDSREAgent {
+    <#
+    .SYNOPSIS
+    Creates an Azure SRE Agent and supporting resources for Azure Virtual Desktop.
+    .DESCRIPTION
+    Creates a resource group, Log Analytics workspace, Application Insights
+    resource, and system-assigned SRE Agent in the current subscription. The
+    supplied resource groups are configured as managed resources. The agent
+    identity receives Reader, Monitoring Reader, and Log Analytics Reader on
+    those groups; the current account is assigned SRE Agent Administrator on
+    the agent.
+
+    Resource names use Azure Naming Tool data retrieved from GitHub. The
+    function waits for agent provisioning and then waits for role assignments.
+    .PARAMETER Location
+    Azure location name. The value is validated against Get-AzLocation.
+    .PARAMETER TargetResourceGroupName
+    Names of existing resource groups to configure as managed resources.
+    Duplicate names are resolved once; wildcard names are not accepted here.
+    .PARAMETER ModelProvider
+    Default model provider: MicrosoftFoundry or Anthropic. Defaults to
+    MicrosoftFoundry.
+    .PARAMETER MonthlyAgentUnitLimit
+    Monthly agent unit limit. Defaults to 10000.
+    .PARAMETER TimeoutMinutes
+    Maximum time to wait for agent provisioning, from 1 to 120 minutes.
+    Defaults to 30. Role-assignment waits are not covered by this timeout.
+    .PARAMETER ApiVersion
+    ARM API version for the agent resource. Defaults to 2025-05-01-preview.
+    The supporting resources use their own fixed API versions.
+    .OUTPUTS
+    System.Management.Automation.PSCustomObject
+    Returns AgentId, PortalUrl, AgentEndpoint, ManagedIdentityId, and
+    ProvisioningState. ManagedIdentityId contains the identity's principal ID.
+    .EXAMPLE
+    New-AzAVDSREAgent -Location centralus -TargetResourceGroupName 'rg-avd'
+    .NOTES
+    This function creates Azure resources and role assignments and does not
+    remove resources on failure. The current account must have the necessary
+    resource creation and role assignment permissions.
+    #>
     [CmdletBinding(PositionalBinding = $false)]
     param
     (
@@ -51,20 +113,20 @@ function New-AzAVDSREAgent {
 
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
 
-    #region Building an Hashtable to get the shortname of every Azure location based on a JSON file on the Github repository of the Azure Naming Tool
+    #region Map Azure locations to Azure Naming Tool short names.
     $AzLocation = Get-AzLocation | Select-Object -Property Location, DisplayName | Group-Object -Property DisplayName -AsHashTable -AsString
     $ANTResourceLocation = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/main/src/repository/resourcelocations.json
     $shortNameHT = $ANTResourceLocation | Select-Object -Property name, shortName, @{Name = 'Location'; Expression = { $AzLocation[$_.name].Location } } | Where-Object -FilterScript { $_.Location } | Group-Object -Property Location -AsHashTable -AsString
     #endregion
 
-    #region Building an Hashtable to get the prefix of every Azure resource type based on a JSON file on the Github repository of the Azure Naming Tool
+    #region Map Azure resource types to Azure Naming Tool prefixes.
     $Result = Invoke-RestMethod -Uri https://raw.githubusercontent.com/mspnp/AzureNamingTool/refs/heads/main/src/repository/resourcetypes.json 
     $ResourceTypeShortNameHT = $Result | Where-Object -FilterScript { $_.property -notin @('Linux') } | Select-Object -Property resource, shortName, property, lengthMax | Group-Object -Property resource -AsHashTable -AsString
     #endregion
 
     #region Resource Naming
     $LocationShortName = $shortNameHT[$Location].shortName
-    #Naming convention based on https://github.com/microsoft/CloudAdoptionFramework/tree/master/ready/AzNamingTool
+    # Naming convention: https://github.com/microsoft/CloudAdoptionFramework/tree/master/ready/AzNamingTool
     $ResourceGroupNamePrefix = $ResourceTypeShortNameHT["Resources/resourcegroups"].ShortName
     $LogAnalyticsWorkspaceNamePrefix = $ResourceTypeShortNameHT["OperationalInsights/workspaces"].ShortName
     $ApplicationInsightsNamePrefix = $ResourceTypeShortNameHT["Insights/components"].ShortName
@@ -190,7 +252,7 @@ function New-AzAVDSREAgent {
     #region RBAC Assignments
 
     #region Azure SRE Agent System Assigned Identity
-    #If UAMI : https://learn.microsoft.com/en-us/azure/sre-agent/permissions#preconfigured-roles-always-assigned
+    # Permissions reference: https://learn.microsoft.com/en-us/azure/sre-agent/permissions#preconfigured-roles-always-assigned
     $ReaderRole = Get-AzRoleDefinition -Name "Reader"
     $MonitoringReaderRole = Get-AzRoleDefinition -Name "Monitoring Reader"
     $LogAnalyticsReaderRole = Get-AzRoleDefinition -Name "Log Analytics Reader" 
@@ -213,7 +275,7 @@ function New-AzAVDSREAgent {
     }
     #endregion
 
-    #region MySelf
+    #region Current account
     $SREAgentAdministratorRole = Get-AzRoleDefinition -Name "SRE Agent Administrator"
     $Parameters = @{
         SignInName         = (Get-AzContext).Account.Id
@@ -242,241 +304,251 @@ function New-AzAVDSREAgent {
 }
 
 function Import-AzAVDSREAgentKnowledgeBase {
-    [CmdletBinding(PositionalBinding = $false)]
+    <#
+    .SYNOPSIS
+    Uploads local Markdown documents to the Azure SRE Agent knowledge base.
+    .DESCRIPTION
+    Accepts Markdown file paths directly or from the pipeline. Alternatively,
+    -KnowledgeFolder selects files in a directory without searching subfolders.
+    If no file or directory is specified, the script's Knowledge Base directory
+    is used.
+
+    Valid files are uploaded together in one multipart request and indexing is
+    requested. Files must be nonempty and no larger than 16 MB each; the total
+    request is limited to 100 MB. Duplicate filenames are prefixed with their
+    parent directory name and, if necessary, a numeric suffix. Repeated paths
+    are rejected.
+
+    A Submitted result means the upload request succeeded, not that individual
+    files or indexing were verified. By default, invalid files produce a
+    warning and a Failed result, and valid files continue. Authentication and
+    upload failures terminate the command.
+    .PARAMETER AgentResourceId
+    Azure resource ID of the target SRE Agent.
+    .PARAMETER KnowledgeFilePath
+    One or more paths to Markdown files. Accepts pipeline input by value or
+    through the FullName property, such as FileInfo objects from Get-ChildItem.
+    .PARAMETER KnowledgeFolder
+    Directory containing Markdown files to upload, without recursion. Cannot
+    be combined with -KnowledgeFilePath. Defaults to the Knowledge Base
+    directory next to the script.
+    .PARAMETER ApiVersion
+    ARM API version used to retrieve the agent. Defaults to
+    2025-05-01-preview.
+    .PARAMETER StopOnError
+    Stops on the first invalid file. Files collected for the current batch
+    are not uploaded if processing stops before the upload.
+    .INPUTS
+    System.String
+    System.IO.FileInfo
+    .OUTPUTS
+    System.Management.Automation.PSCustomObject
+    Returns KnowledgeFile, UploadName, Status, StatusCode, Verified, and
+    ErrorMessage. Status is Submitted, Planned, or Failed; Verified is false.
+    .EXAMPLE
+    Get-ChildItem -Path '.\Knowledge Base' -Filter *.md -File -Recurse |
+        Import-AzAVDSREAgentKnowledgeBase -AgentResourceId $AgentId
+
+    Uploads the selected files in one request.
+    .EXAMPLE
+    Import-AzAVDSREAgentKnowledgeBase -AgentResourceId $AgentId -KnowledgeFolder '.\Knowledge Base' -WhatIf
+
+    Reports the files that would be uploaded without sending the request.
+    .NOTES
+    Requires an authenticated Az context and data-plane access to the agent.
+    #>
+    [CmdletBinding(DefaultParameterSetName = "Folder", SupportsShouldProcess, PositionalBinding = $false)]
     param(
-        [Parameter(Mandatory = $true)]
-        [string] $AgentResourceId, 
-        [string]$ApiVersion = '2025-05-01-preview',
-        [ValidateScript({ Test-Path -Path $_ -PathType Container })]
-        [string]$KnowledgeFolder
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string] $AgentResourceId,
+
+        [Parameter(Mandatory, ParameterSetName = "Files", ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Alias("FullName")]
+        [ValidateNotNullOrEmpty()]
+        [string[]] $KnowledgeFilePath,
+
+        [Parameter(ParameterSetName = "Folder")]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string] $KnowledgeFolder,
+
+        [string] $ApiVersion = "2025-05-01-preview",
+        [switch] $StopOnError
     )
 
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
+    begin {
+        $Files = New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
+        $SeenPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $TotalSize = 0L
+    }
 
-    #region Get SRE Agent
-    $Parameters = @{
-        Method = "GET"
-        Path   = "${AgentResourceId}?api-version=$ApiVersion"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters: $($Parameters | Out-String)"
-    $Response = Invoke-AzRestMethod @Parameters
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Response: $($Response | Out-String)"
-
-    if ($Response.StatusCode -ne 200) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Entering function '$($MyInvocation.MyCommand)'"
-        throw "Unable to retrieve SRE Agent: $($Response.Content)"
-    }
-    $AzureSREAgent = $Response.Content | ConvertFrom-Json
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzureSREAgent: $($AzureSREAgent | Out-String)"
-    $AgentEndpoint = $AzureSREAgent.properties.agentEndpoint
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AgentEndpoint: $AgentEndpoint"
-    if ([string]::IsNullOrWhiteSpace($AgentEndpoint)) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-        throw "Unable to retrieve the SRE Agent endpoint."
-    }
-    $AgentEndpoint = $AgentEndpoint.TrimEnd("/")
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AgentEndpoint: $AgentEndpoint"
-    if (([uri]$AgentEndpoint).Scheme -ne "https" -or ([uri]$AgentEndpoint).Host -notlike "*.azuresre.ai") {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-        throw "Unexpected SRE Agent endpoint: $AgentEndpoint"
-    }
-    #endregion
-
-    #region Get Knowledge Files
-    if ([string]::IsNullOrWhiteSpace($KnowledgeFolder)) {
-        $KnowledgeFolder = Join-Path -Path $PSScriptRoot -ChildPath "Knowledge Base"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$KnowledgeFolder: $KnowledgeFolder"
-    $KnowledgeFiles = Get-ChildItem -Path $KnowledgeFolder -Filter *.md -File
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$KnowledgeFiles: $($KnowledgeFiles | Out-String)"
-
-    foreach ($KnowledgeFile in $KnowledgeFiles) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$KnowledgeFile: $KnowledgeFile"
-        if ($KnowledgeFile.Length -gt 16MB) {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-            throw "File exceeds the 16 MB limit: $($KnowledgeFile.Name)"
+    process {
+        if ($PSCmdlet.ParameterSetName -eq "Folder") {
+            if ([string]::IsNullOrWhiteSpace($KnowledgeFolder)) {
+                $KnowledgeFolder = Join-Path -Path $PSScriptRoot -ChildPath "Knowledge Base"
+            }
+            $Paths = @(Get-ChildItem -LiteralPath $KnowledgeFolder -Filter "*.md" -File -ErrorAction Stop | Select-Object -ExpandProperty FullName)
+            if ($Paths.Count -eq 0) {
+                Write-Warning "No Markdown files found in '$KnowledgeFolder'."
+            }
+        }
+        else {
+            $Paths = $KnowledgeFilePath
         }
 
-        if ($KnowledgeFile.Length -eq 0) {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-            throw "File is empty: $($KnowledgeFile.Name)"
+        foreach ($Path in $Paths) {
+            try {
+                $File = Get-Item -LiteralPath $Path -ErrorAction Stop
+                if ($File -isnot [System.IO.FileInfo] -or $File.Extension -ine ".md") {
+                    throw "Not a Markdown file: $Path"
+                }
+                if ($File.Length -eq 0) {
+                    throw "File is empty: $($File.FullName)"
+                }
+                if ($File.Length -gt 16MB) {
+                    throw "File exceeds the 16 MB limit: $($File.FullName)"
+                }
+                if ($SeenPaths.Contains($File.FullName)) {
+                    throw "File was supplied more than once: $($File.FullName)"
+                }
+                if (($TotalSize + $File.Length) -gt 100MB) {
+                    throw "Total upload size exceeds 100 MB."
+                }
+
+                $null = $SeenPaths.Add($File.FullName)
+                if ($PSCmdlet.ShouldProcess($File.FullName, "Upload Azure SRE Agent knowledge document")) {
+                    $Files.Add($File)
+                    $TotalSize += $File.Length
+                }
+                else {
+                    [PSCustomObject]@{ KnowledgeFile = $File.FullName; UploadName = $null; Status = "Planned"; StatusCode = $null; Verified = $false; ErrorMessage = $null }
+                }
+            }
+            catch {
+                if ($StopOnError) { throw }
+                Write-Warning "Unable to process knowledge file '$Path': $($_.Exception.Message)"
+                [PSCustomObject]@{ KnowledgeFile = $Path; UploadName = $null; Status = "Failed"; StatusCode = $null; Verified = $false; ErrorMessage = $_.Exception.Message }
+            }
         }
     }
 
-    $TotalSize = ($KnowledgeFiles | Measure-Object -Property Length -Sum).Sum
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$TotalSize: $TotalSize"
+    end {
+        if ($Files.Count -eq 0) { return }
 
-    if ($TotalSize -gt 100MB) {
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
-        throw "Total upload size exceeds 100 MB."
-    }
-    #endregion
-
-
-    #region Data Plane Authentication
-    $Parameters = @{
-        ResourceUrl = "https://azuresre.dev"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters: $($Parameters | Out-String)"
-
-    $AccessToken = Get-AzAccessToken @Parameters
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AccessToken: $($AccessToken | Out-String)"
-
-    # Supports both older and newer Az.Accounts versions.
-    if ($AccessToken.Token -is [System.Security.SecureString]) {
-        $BSTR = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($AccessToken.Token)
+        $HttpClient = $null
+        $MultipartContent = $null
+        $UploadResponse = $null
+        $Headers = $null
+        $Token = $null
+        $AccessToken = $null
         try {
-            $Token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($BSTR)
+            $NameCounts = @{}
+            foreach ($File in $Files) {
+                if (-not $NameCounts.ContainsKey($File.Name)) { $NameCounts[$File.Name] = 0 }
+                $NameCounts[$File.Name]++
+            }
+            $UploadNames = @{}
+            $UsedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($File in $Files) {
+                if ($NameCounts[$File.Name] -eq 1) { $null = $UsedNames.Add($File.Name) }
+            }
+            foreach ($File in ($Files | Sort-Object -Property FullName)) {
+                $UploadName = $File.Name
+                if ($NameCounts[$File.Name] -gt 1) {
+                    $BaseName = "$($File.Directory.Name)-$($File.BaseName)"
+                    $UploadName = "$BaseName$($File.Extension)"
+                    $Suffix = 2
+                    while (-not $UsedNames.Add($UploadName)) {
+                        $UploadName = "$BaseName-$Suffix$($File.Extension)"
+                        $Suffix++
+                    }
+                }
+                $UploadNames[$File.FullName] = $UploadName
+            }
+
+            $Response = Invoke-AzRestMethod -Method GET -Path "${AgentResourceId}?api-version=$ApiVersion" -ErrorAction Stop
+            if ($Response.StatusCode -ne 200) {
+                throw "Unable to retrieve SRE Agent: $($Response.Content)"
+            }
+            $AgentEndpoint = ($Response.Content | ConvertFrom-Json).properties.agentEndpoint
+            if ([string]::IsNullOrWhiteSpace($AgentEndpoint)) {
+                throw "Unable to retrieve the SRE Agent endpoint."
+            }
+            $AgentEndpoint = $AgentEndpoint.TrimEnd("/")
+            $EndpointUri = [uri]$AgentEndpoint
+            if (-not $EndpointUri.IsAbsoluteUri -or $EndpointUri.Scheme -ne "https" -or $EndpointUri.Host -notlike "*.azuresre.ai") {
+                throw "Unexpected SRE Agent endpoint: $AgentEndpoint"
+            }
+
+            $AccessToken = Get-AzAccessToken -ResourceUrl "https://azuresre.dev" -ErrorAction Stop
+            if ($AccessToken.Token -is [System.Security.SecureString]) {
+                $BSTR = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($AccessToken.Token)
+                try { $Token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($BSTR) }
+                finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR) }
+            }
+            else {
+                $Token = [string]$AccessToken.Token
+            }
+            if ([string]::IsNullOrWhiteSpace($Token)) {
+                throw "Unable to retrieve Azure SRE Agent Data Plane access token."
+            }
+            $Headers = @{ Authorization = "Bearer $Token"; Accept = "application/json" }
+            $HttpClient = New-Object System.Net.Http.HttpClient
+            $HttpClient.Timeout = [TimeSpan]::FromMinutes(10)
+            $HttpClient.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $Token)
+            $MultipartContent = New-Object System.Net.Http.MultipartFormDataContent
+            $MultipartContent.Add((New-Object System.Net.Http.StringContent("true")), "triggerIndexing")
+
+            foreach ($File in $Files) {
+                $FileStream = [System.IO.File]::OpenRead($File.FullName)
+                try {
+                    if ($FileStream.Length -eq 0 -or $FileStream.Length -gt 16MB) {
+                        throw "File is empty or exceeds the 16 MB limit: $($File.FullName)"
+                    }
+                    $FileContent = New-Object System.Net.Http.StreamContent($FileStream)
+                    $FileContent.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue("text/plain")
+                    $MultipartContent.Add($FileContent, "files", $UploadNames[$File.FullName])
+                }
+                catch {
+                    $FileStream.Dispose()
+                    throw
+                }
+            }
+            if ($MultipartContent.Headers.ContentLength -gt 100MB) {
+                throw "Total multipart upload size exceeds 100 MB."
+            }
+
+            $UploadUri = "$AgentEndpoint/api/v1/agentmemory/upload"
+            Write-Verbose "Submitting $($Files.Count) knowledge document(s) to $UploadUri."
+            $UploadResponse = $HttpClient.PostAsync($UploadUri, $MultipartContent).GetAwaiter().GetResult()
+            $ResponseContent = if ($UploadResponse.Content) { $UploadResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult() } else { "" }
+            if (-not $UploadResponse.IsSuccessStatusCode) {
+                throw ("Upload failed. HTTP {0} ({1}). Response: {2}" -f [int]$UploadResponse.StatusCode, $UploadResponse.ReasonPhrase, $ResponseContent)
+            }
+            Write-Verbose "Upload response: $ResponseContent"
+            foreach ($File in $Files) {
+                [PSCustomObject]@{ KnowledgeFile = $File.FullName; UploadName = $UploadNames[$File.FullName]; Status = "Submitted"; StatusCode = [int]$UploadResponse.StatusCode; Verified = $false; ErrorMessage = $null }
+            }
+
+            foreach ($StatusPath in "status", "indexer-status", "files") {
+                try {
+                    $Status = Invoke-RestMethod -Method GET -Uri "$AgentEndpoint/api/v1/agentmemory/$StatusPath" -Headers $Headers -UseBasicParsing -ErrorAction Stop
+                    Write-Verbose "Knowledge $($StatusPath): $($Status | Out-String)"
+                }
+                catch {
+                    Write-Warning "Unable to retrieve knowledge ${StatusPath}: $($_.Exception.Message)"
+                }
+            }
         }
         finally {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($BSTR)
+            if ($UploadResponse) { $UploadResponse.Dispose() }
+            if ($MultipartContent) { $MultipartContent.Dispose() }
+            if ($HttpClient) { $HttpClient.Dispose() }
+            if ($Headers) { $Headers.Remove("Authorization") }
+            $Token = $null
+            $AccessToken = $null
         }
     }
-    else {
-        $Token = [string]$AccessToken.Token
-    }
-
-    $Headers = @{
-        Authorization = "Bearer $Token"
-        Accept        = "application/json"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Headers: $($Headers | Out-String)"
-    #endregion
-
-    #region Initialize HTTP Client
-    $HttpClient = New-Object System.Net.Http.HttpClient
-    $HttpClient.Timeout = [TimeSpan]::FromMinutes(10)
-    $HttpClient.DefaultRequestHeaders.Authorization = (
-        New-Object System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", $Token)
-    )
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$HttpClient: $($HttpClient | Out-String)"
-    $MultipartContent = New-Object System.Net.Http.MultipartFormDataContent
-    $UploadResponse = $null
-    #endregion
-
-    #region Upload Knowledge Documents
-    try {
-
-        $TriggerIndexingContent = New-Object System.Net.Http.StringContent("true")
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$TriggerIndexingContent: $($TriggerIndexingContent | Out-String)"
-        $MultipartContent.Add($TriggerIndexingContent, "triggerIndexing")
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MultipartContent: $($MultipartContent | Out-String)"
-
-        foreach ($KnowledgeFile in $KnowledgeFiles) {
-            Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Preparing file: $($KnowledgeFile.FullName)"
-            $FileStream = [System.IO.File]::OpenRead($KnowledgeFile.FullName)
-            try {
-                $FileContent = New-Object System.Net.Http.StreamContent($FileStream)
-            }
-            catch {
-                $FileStream.Dispose()
-                throw
-            }
-
-            $FileContent.Headers.ContentType = (New-Object System.Net.Http.Headers.MediaTypeHeaderValue("text/plain"))
-            $MultipartContent.Add($FileContent, "files", $KnowledgeFile.Name )
-        }
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$MultipartContent: $($MultipartContent | Out-String)"
-
-        $UploadUri = "$AgentEndpoint/api/v1/agentmemory/upload"
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$UploadUri: $UploadUri"
-
-        Write-Host "Uploading knowledge documents..." -ForegroundColor Cyan
-
-        $UploadResponse = $HttpClient.PostAsync($UploadUri, $MultipartContent).GetAwaiter().GetResult()
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$UploadResponse: $($UploadResponse | Out-String)"
-
-        $ResponseContent = $UploadResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$ResponseContent: $($ResponseContent | Out-String)"
-
-        if (-not $UploadResponse.IsSuccessStatusCode) {
-            throw ("Upload failed. HTTP {0} ({1}). Response: {2}" -f [int]$UploadResponse.StatusCode, $UploadResponse.ReasonPhrase, $ResponseContent)
-        }
-        $UploadResult = $null
-
-        if (-not [string]::IsNullOrWhiteSpace($ResponseContent)) {
-            try {
-                $UploadResult = $ResponseContent | ConvertFrom-Json
-            }
-            catch {
-                $UploadResult = $ResponseContent
-            }
-        }
-        Write-Host "Upload request completed successfully." -ForegroundColor Green
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$UploadResult: $($UploadResult | Out-String)"
-    }
-    finally {
-
-        if ($UploadResponse) {
-            $UploadResponse.Dispose()
-        }
-
-        if ($MultipartContent) {
-            $MultipartContent.Dispose()
-        }
-
-        if ($HttpClient) {
-            $HttpClient.Dispose()
-        }
-    }
-    #endregion
-
-    #region Check Knowledge Status
-    $Parameters = @{
-        Method          = "GET"
-        Uri             = "$AgentEndpoint/api/v1/agentmemory/status"
-        Headers         = $Headers
-        UseBasicParsing = $true
-        ErrorAction     = "Stop"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters: $($Parameters | Out-String)"
-
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Retrieving knowledge status."
-    $KnowledgeStatus = Invoke-RestMethod @Parameters
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$KnowledgeStatus: $($KnowledgeStatus | Out-String)"
-    #endregion
-
-    #region Check Indexer Status
-    $Parameters = @{
-        Method          = "GET"
-        Uri             = "$AgentEndpoint/api/v1/agentmemory/indexer-status"
-        Headers         = $Headers
-        UseBasicParsing = $true
-        ErrorAction     = "Stop"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters: $($Parameters | Out-String)"
-
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Retrieving indexer status."
-    $IndexerStatus = Invoke-RestMethod @Parameters
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$IndexerStatus: $($IndexerStatus | Out-String)"
-    #endregion
-
-    #region List Knowledge Documents
-    $Parameters = @{
-        Method          = "GET"
-        Uri             = "$AgentEndpoint/api/v1/agentmemory/files"
-        Headers         = $Headers
-        UseBasicParsing = $true
-        ErrorAction     = "Stop"
-    }
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$Parameters: $($Parameters | Out-String)"
-
-    try {
-        $KnowledgeDocuments = Invoke-RestMethod @Parameters
-        Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$KnowledgeDocuments: $($KnowledgeDocuments | Out-String)"
-    }
-    catch {
-        Write-Warning "Unable to retrieve the knowledge document list."
-        Write-Warning $_.Exception.Message
-    }
-    #endregion
-
-    #region Cleanup
-    $Headers.Remove("Authorization")
-    Remove-Variable Token, AccessToken -ErrorAction SilentlyContinue
-    #endregion
-
-    Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] Leaving function '$($MyInvocation.MyCommand)'"
 }
 
 function Import-AzureSREAgentSkill {
@@ -484,14 +556,65 @@ function Import-AzureSREAgentSkill {
     .SYNOPSIS
     Creates or updates Azure SRE Agent skills from local Markdown files.
     .DESCRIPTION
-    Each file must contain YAML front matter with a name and description.
-    These fields support single-line scalars; description also supports
-    uniformly indented folded (>) and literal (|) blocks.
-    Existing tools, supporting files, and tags are preserved on update. One
-    result is returned per file. Use -StopOnError to stop on the first failure.
+    Each UTF-8 file must have YAML front matter containing exactly one name and
+    one nonempty description. Names must start with a lowercase ASCII letter
+    or digit and contain only lowercase ASCII letters, digits, and hyphens.
+    The supported scalar syntax includes single-line values; descriptions may
+    also use uniformly space-indented folded (>) or literal (|) blocks.
+
+    Existing content and description are compared before updating. An update
+    preserves existing tools, additional files, and tags; changes to skills
+    managed by an external source are rejected. Local supporting files are not
+    uploaded. A submitted change is read back and checked before it is reported
+    as Created or Updated.
+
+    By default, a file failure produces a warning and a Failed result and
+    processing continues. Agent lookup or authentication errors terminate the
+    command. -WhatIf skips writes but still authenticates and reads the agent
+    and existing skills.
+    .PARAMETER AzureSREAgentId
+    Azure resource ID of the target SRE Agent.
+    .PARAMETER SkillFilePath
+    One or more paths to skill Markdown files. Accepts pipeline input by value
+    or through the FullName property, such as FileInfo objects from
+    Get-ChildItem.
+    .PARAMETER ApiVersion
+    ARM API version used to retrieve the agent. Defaults to
+    2025-05-01-preview.
+    .PARAMETER MaximumRetryCount
+    Maximum number of read-back verification attempts after submission, from
+    1 to 60. Defaults to 12. This does not retry the create or update request.
+    .PARAMETER RetryDelaySeconds
+    Delay between read-back verification attempts, from 1 to 60 seconds.
+    Defaults to 5.
+    .PARAMETER TimeoutSec
+    Timeout for each skill data-plane HTTP request, from 1 to 600 seconds.
+    Defaults to 120.
+    .PARAMETER StopOnError
+    Stops on the first file failure instead of returning a Failed result and
+    continuing. Changes already submitted are not rolled back.
+    .INPUTS
+    System.String
+    System.IO.FileInfo
+    .OUTPUTS
+    System.Management.Automation.PSCustomObject
+    Returns SkillName, Description, Status, StatusCode, Verified, Tools,
+    AdditionalFiles, Tags, SkillFile, Endpoint, and ErrorMessage. Status is
+    Created, Updated, Unchanged, Planned: Create, Planned: Update, or Failed.
     .EXAMPLE
     Get-ChildItem -Path .\Skills -Filter SKILL.md -Recurse -File |
         Import-AzureSREAgentSkill -AzureSREAgentId $AgentId
+
+    Imports the selected skill files and verifies submitted changes.
+    .EXAMPLE
+    Import-AzureSREAgentSkill -AzureSREAgentId $AgentId -SkillFilePath '.\Skills\example\SKILL.md' -WhatIf
+
+    Checks whether the skill exists and reports a planned change if needed,
+    without writing it.
+    .NOTES
+    Requires an authenticated Az context and data-plane access to the agent.
+    Verbose output can include skill contents and authorization headers; handle
+    captured output accordingly.
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -1259,7 +1382,7 @@ $Jobs | Receive-Job -Wait -AutoRemoveJob | Select-Object -Property ProviderNames
 #endregion
 
 $Location = "CentralUS"
-#Resourcegroup of the HostPools with enabled Diagnostic Settings
+# Optional: select resource groups of host pools with diagnostic settings.
 #$TargetResourceGroupName = (Get-AzWvdHostPool | ForEach-Object -Process { Get-AzDiagnosticSetting -ResourceId $_.Id | Where-Object -FilterScript { $_.WorkspaceId }}).ResourceGroupName
 
 $TargetResourceGroupName = "rg-avd-*test-usc*"
@@ -1270,8 +1393,10 @@ if ($TargetResourceGroup) {
     Write-Verbose -Message "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss")][$($MyInvocation.MyCommand)] `$AzAVDSREAgent:`r`n$($AzAVDSREAgent | Out-String)"
     if ($AzAVDSREAgent.ProvisioningState -eq "Succeeded") {
         Start-Process $AzAVDSREAgent.PortalUrl
-        Import-AzAVDSREAgentKnowledgeBase -AgentResourceId $AzAVDSREAgent.AgentId -Verbose
-        Get-ChildItem -Path $CurrentDir -Filter SKILL.md -File -Recurse -ErrorAction Ignore | Import-AzureSREAgentSkill -AzureSREAgentId $AzAVDSREAgent.AgentId -Verbose
+        $KnowledgeBaseFolder = Join-Path -Path $CurrentDir -ChildPath "Knowledge Base"
+        $SkillsFolder = Join-Path -Path $CurrentDir -ChildPath "Skills"
+        Get-ChildItem -LiteralPath $KnowledgeBaseFolder -Filter *.md -File | Import-AzAVDSREAgentKnowledgeBase -AgentResourceId $AzAVDSREAgent.AgentId -Verbose
+        Get-ChildItem -LiteralPath $SkillsFolder -Filter SKILL.md -File -Recurse -ErrorAction Ignore | Import-AzureSREAgentSkill -AzureSREAgentId $AzAVDSREAgent.AgentId -Verbose
     }
     else {
         thrown "The '$($AzAVDSREAgent.AgentId)' State is '$($AzAVDSREAgent.ProvisioningState)'"
